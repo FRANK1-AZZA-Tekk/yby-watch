@@ -9,6 +9,7 @@
 
 #include "esp_err.h"
 #include "esp_heap_caps.h"
+#include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "nvs.h"
@@ -170,9 +171,10 @@ esp_err_t yby_boot_sequence(yby_hal_diag_report_t *out_report)
     yby_safe_mode_evaluate_hal(report, &safe);
 
     ESP_LOGI(TAG,
-             "[BOOT_INFO] fw_version=%s reset_reason=%s reset_count=%lu "
+             "[BOOT_INFO] fw_version=%s idf_ver=%s reset_reason=%s reset_count=%lu "
              "lora=%s gnss=%s wifi=%s mic_cont=%s boot_mode=%s",
              YBY_FW_VERSION,
+             esp_get_idf_version(),
              rst_str,
              (unsigned long)reset_count,
              YBY_POLICY_LORA_ENABLED ? "ON" : "OFF",

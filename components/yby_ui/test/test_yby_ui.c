@@ -53,7 +53,7 @@ TEST_CASE("yby_ui rejects null arguments across all screen APIs", "[yby_ui][erro
 TEST_CASE("yby_ui navigates all 11 screens cleanly and handles repeated Focus and HUD updates", "[yby_ui]")
 {
     yby_ui_boot_state_t boot = {
-        .fw_version = "0.1.0-mvp",
+        .fw_version = "0.1.0-alpha",
         .summary = "HAL OK | BLE OK",
         .status = "READY",
         .is_error = false,

@@ -5,7 +5,7 @@
 
 /* Firmware identity */
 #define YBY_FW_NAME                  "YBY Watch Core"
-#define YBY_FW_VERSION               "0.1.0"
+#define YBY_FW_VERSION               "0.1.0-alpha"
 #define YBY_BOARD_NAME               "LilyGO T-Watch S3 Plus LoRa (SX1262)"
 #define YBY_BLE_DEVICE_NAME          "YBY-Watch"
 

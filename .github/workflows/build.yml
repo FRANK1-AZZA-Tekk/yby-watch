@@ -14,10 +14,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: yby-watch-ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   python-tests:
-    name: Static Gates, YAML & Python Tests
+    name: Static Gates, Policy, Python & Host Pure-C Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -40,87 +45,154 @@ jobs:
               print(f'YAML OK: {path}')
           "
 
-      - name: Run boot diagnostic parser unit tests
-        run: python3 -m unittest discover -s test/scripts -v
+      - name: Run Python unit tests (boot diag & release consistency)
+        run: python3 -m unittest discover -s test/scripts -p 'test_*.py' -v
 
-      - name: Verify HAL GPIO isolation
+      - name: Run static policy, HAL isolation, UI palette and Unity suite gates
+        run: python3 test/scripts/check_policy_gates.py
+
+      - name: Check release version sync and tag readiness
         run: |
-          if grep -rnE '\bgpio_(config|set_level|get_level|set_direction|install_isr_service|isr_handler_add)\b' main/ components/yby_power/ components/yby_sense/ components/yby_shell/ components/yby_offline/ components/yby_ui/ components/yby_telemetry/; then
-            echo "ERROR: Direct gpio_* call found outside components/yby_hal/"
-            exit 1
+          if [[ "${{ github.ref }}" == refs/tags/watch-v* ]]; then
+            python3 test/scripts/check_release_consistency.py --tag "${{ github.ref_name }}"
+          else
+            python3 test/scripts/check_release_consistency.py
           fi
-          echo "OK: Zero direct gpio_* calls outside components/yby_hal/"
 
-      - name: Verify strict UI 6-color monochrome+red palette
+      - name: Compile and run Host Pure-C unit tests (ASan/UBSan)
         run: |
-          python3 -c "
-          import glob, re, sys
-          allowed = {'000000', 'FFFFFF', '8A8F98', '3A3F46', '1A1D21', 'FF3B30'}
-          bad = []
-          for path in sorted(glob.glob('components/yby_ui/src/*.[ch]')):
-              with open(path, 'r', encoding='utf-8') as f:
-                  for lineno, line in enumerate(f, 1):
-                      for m in re.finditer(r'0x([0-9A-Fa-f]{6})U?', line):
-                          col = m.group(1).upper()
-                          if col not in allowed:
-                              bad.append(f'{path}:{lineno}: disallowed color 0x{col}')
-          if bad:
-              print('\n'.join(bad))
-              sys.exit(1)
-          print('OK: UI palette strictly restricted to 6 approved monochrome+red tokens')
-          "
-
-      - name: Verify per-component Unity test suites exist
-        run: |
-          for comp in yby_hal yby_power yby_sense yby_ui yby_shell yby_offline; do
-            test -f "components/${comp}/test/CMakeLists.txt"
-            test -f "components/${comp}/test/test_${comp}.c"
-          done
-          echo "OK: All 6 per-component Unity test suites present"
+          mkdir -p /tmp/yby-host-test
+          gcc -std=c11 -Wall -Werror -Wextra -Wpedantic -fsanitize=address,undefined \
+            -Itest/host/shim \
+            -Icomponents/yby_hal/include \
+            -Icomponents/yby_offline/include \
+            -Icomponents/yby_power/include \
+            -Icomponents/yby_sense/include \
+            -Icomponents/yby_ui/include \
+            -Icomponents/yby_shell/include \
+            -Icomponents/yby_shell/src \
+            components/yby_power/src/yby_power_pure.c \
+            components/yby_sense/src/yby_sense_pure.c \
+            components/yby_shell/src/yby_ble_pure.c \
+            components/yby_shell/src/yby_shell_pure.c \
+            test/host/test_host_pure.c \
+            -o /tmp/yby-host-test/test_host_pure
+          /tmp/yby-host-test/test_host_pure
 
   build-esp32s3:
-    name: Build Firmware (ESP32-S3 / ESP-IDF v5.4.1)
+    name: Build Firmware & Unity Compile Gate (ESP32-S3 / ESP-IDF v5.4.1)
+    needs: python-tests
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache ESP-IDF managed components
+      - name: Cache ESP-IDF managed components and ccache
         uses: actions/cache@v4
         with:
           path: |
             managed_components
-            ~/.cache/Espressif/ComponentManager
-          key: esp-idf-components-${{ runner.os }}-${{ hashFiles('**/idf_component.yml', 'dependencies.lock', 'sdkconfig.defaults') }}
+            ~/.cache/Espressif
+            ~/.ccache
+          key: esp-idf-v5.4.1-${{ runner.os }}-${{ hashFiles('**/idf_component.yml', 'sdkconfig.defaults') }}
           restore-keys: |
-            esp-idf-components-${{ runner.os }}-
+            esp-idf-v5.4.1-${{ runner.os }}-
 
-      - name: Build ESP-IDF firmware
+      - name: Build ESP-IDF firmware and compile-check all Unity suites (-Wall -Werror)
         uses: espressif/esp-idf-ci-action@v1
         with:
           esp_idf_version: v5.4.1
           target: esp32s3
           path: .
-          command: idf.py build
+          command: idf.py build && python3 test/scripts/check_unity_compile.py && idf.py size
 
-      - name: Verify firmware outputs and zero Wi-Fi symbols
+      - name: Verify binaries, partition size budget, and zero Wi-Fi symbols
         run: |
           test -f build/yby-watch.bin
           test -f build/bootloader/bootloader.bin
           test -f build/partition_table/partition-table.bin
-          if grep -q "esp_wifi_init" build/yby-watch.map; then
-            echo "ERROR: esp_wifi_init found in build/yby-watch.map (Wi-Fi must remain disabled in MVP v0.1)"
+          test -f build/flash_args
+          test -f build/yby-watch.elf
+          test -f build/yby-watch.map
+
+          # Zero Wi-Fi symbols in final linker map
+          if grep -Eq '\besp_wifi_(init|start)\b' build/yby-watch.map; then
+            echo "ERROR: Wi-Fi symbol found in build/yby-watch.map (Wi-Fi must remain disabled in MVP v0.1)"
             exit 1
           fi
-          echo "OK: Binaries generated and zero esp_wifi_init references in linker map"
 
-      - name: Upload firmware binaries
+          # Enforce factory partition size ceiling (0x3D0000 = 3997696 bytes from partitions.csv)
+          BIN_SIZE=$(stat -c%s build/yby-watch.bin)
+          MAX_FACTORY=$((0x3D0000))
+          echo "yby-watch.bin size: ${BIN_SIZE} bytes / ${MAX_FACTORY} bytes factory partition"
+          if [ "${BIN_SIZE}" -gt "${MAX_FACTORY}" ]; then
+            echo "ERROR: yby-watch.bin exceeds factory partition size!"
+            exit 1
+          fi
+          echo "OK: Binaries verified, zero Wi-Fi symbols, and factory partition budget respected"
+
+      - name: Stage release bundle with flash_args layout, manifest and SHA256SUMS
+        run: |
+          BUNDLE="build/release-bundle"
+          rm -rf "${BUNDLE}"
+          mkdir -p "${BUNDLE}/bootloader" "${BUNDLE}/partition_table"
+          cp build/yby-watch.bin "${BUNDLE}/yby-watch.bin"
+          cp build/bootloader/bootloader.bin "${BUNDLE}/bootloader/bootloader.bin"
+          cp build/partition_table/partition-table.bin "${BUNDLE}/partition_table/partition-table.bin"
+          cp build/flash_args "${BUNDLE}/flash_args"
+
+          python3 - <<'PY'
+          import datetime, json, os, re
+          from pathlib import Path
+
+          cfg = Path("main/yby_config.h").read_text(encoding="utf-8")
+          m = re.search(r'#define\s+YBY_FW_VERSION\s+"([^"]+)"', cfg)
+          fw_ver = m.group(1) if m else "unknown"
+
+          manifest = {
+              "fw_version": fw_ver,
+              "idf_version": "v5.4.1",
+              "target": "esp32s3",
+              "git_sha": os.environ.get("GITHUB_SHA", "local"),
+              "git_ref": os.environ.get("GITHUB_REF", "local"),
+              "built_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "factory_partition_bytes": 0x3D0000,
+              "files": {
+                  "yby-watch.bin": Path("build/yby-watch.bin").stat().st_size,
+                  "bootloader/bootloader.bin": Path("build/bootloader/bootloader.bin").stat().st_size,
+                  "partition_table/partition-table.bin": Path("build/partition_table/partition-table.bin").stat().st_size,
+              },
+          }
+          Path("build/release-bundle/build-manifest.json").write_text(
+              json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
+
+          (
+            cd "${BUNDLE}"
+            sha256sum \
+              bootloader/bootloader.bin \
+              partition_table/partition-table.bin \
+              yby-watch.bin \
+              flash_args \
+              build-manifest.json > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+
+      - name: Upload firmware release bundle
         uses: actions/upload-artifact@v4
         with:
           name: yby-watch-esp32s3-${{ github.sha }}
+          path: build/release-bundle/
+          retention-days: 14
+
+      - name: Upload debug symbols bundle (.elf, .map, sdkconfig)
+        uses: actions/upload-artifact@v4
+        with:
+          name: yby-watch-debug-${{ github.sha }}
           path: |
-            build/yby-watch.bin
-            build/bootloader/bootloader.bin
-            build/partition_table/partition-table.bin
-            build/flash_args
+            build/yby-watch.elf
+            build/yby-watch.map
+            sdkconfig
           retention-days: 14

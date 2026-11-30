@@ -9,7 +9,7 @@
 - **Data:** `[AAAA-MM-DD]`
 - **Responsável:** `[Nome]`
 - **Commit SHA (`git rev-parse --short HEAD`):** `[SHA]`
-- **Tag / Branch:** `cursor/yby-watch-core-v01-7a34`
+- **Tag / Branch:** `[Tag ou Branch — ex.: watch-v0.1.0-alpha]`
 - **Sistema Operacional e Porta Serial:** `[Linux / macOS / Windows] — [<PORTA>]`
 - **Smartphone de Teste BLE:** `Xiaomi 12` (app: `[nRF Connect / cliente YBY]`)
 - **Instrumento de Medição de Energia:** `[Medidor USB / Nordic PPK2 / Multímetro]`
@@ -60,8 +60,8 @@ python3 test/scripts/parse_boot_diag.py boot.log
 ```
 
 - **Resultado esperado:**
-  - Exit code `0` em `parse_boot_diag.py` e geração de `test/results/boot-diag.json` com `"overall_status": "PASS"`.
-  - `[BOOT_INFO]` exibindo versão do firmware, motivo do reset, `reset_count` incremental persistido em NVS, política de rádios (`lora=OFF gnss=OFF wifi=OFF mic_cont=OFF`) e `boot_mode=NORMAL` (ou `SAFE_MODE` caso algum periférico crítico tenha falhado sem travar o sistema).
+  - Exit code `0` em `parse_boot_diag.py` e geração de `test/results/boot-diag.json` com `"overall_status": "PASS"` (caso esteja usando binário de CI, confirme antes `sha256sum -c SHA256SUMS.txt`).
+  - `[BOOT_INFO]` exibindo `fw_version`, `idf_ver`, motivo do reset, `reset_count` incremental persistido em NVS, política de rádios (`lora=OFF gnss=OFF wifi=OFF mic_cont=OFF`) e `boot_mode=NORMAL` (o parser rejeita `SAFE_MODE` por padrão; use `--allow-safe-mode` apenas em diagnóstico de placa degradada).
   - `[PSRAM_DIAG]` reportando `status=OK` e tamanho esperado (`8388608` bytes / 8 MB).
   - 6 periféricos obrigatórios com `OK`: `PMU_AXP2101`, `DISPLAY_ST7789`, `TOUCH_FT6336`, `IMU_BMA423`, `RTC_PCF8563`, `HAPTIC_DRV2605`.
   - `AUDIO_MAX98357` com `OK` (standby) ou `UNAVAILABLE`.
@@ -99,7 +99,7 @@ python3 test/scripts/parse_boot_diag.py boot.log
   - Via BLE (característica Comando de Teste): escrever `test touch`.
 - **Resultado esperado:**
   - Botão **Status** abre o cartão de status e dispara clique háptico; botão **Silenciar** alterna rótulo/cor e modo silencioso.
-  - Toque continua 100% responsivo após sair de `BODY` (comprovando ausência de sleep irreversível no FT6336U).
+  - Em `BODY` (tela apagada), o polling LVGL de touch permanece pausado sem enviar comando de sleep I2C ao FT6336U; ao acordar, o toque retorna 100% responsivo (comprovando ausência de sleep irreversível no FT6336U).
   - Serial imprime `[YBY_TEST] NAME=touch STATUS=PASS DETAIL=...`.
 - **Como registrar o resultado:** registrar taxa de acerto (ex.: `10/10 toques`), confirmação pós-`BODY` e linha `[YBY_TEST] NAME=touch ...`.
 - **Critério de falha:** toques ignorados, coordenadas espelhadas/deslocadas, travamento do touch após `BODY`, ou `STATUS=FAIL`.
@@ -115,8 +115,9 @@ python3 test/scripts/parse_boot_diag.py boot.log
   - Via BLE (característica Comando de Teste): escrever `test battery` e depois `test power`.
   - Desconecte brevemente o USB-C (se possível via BLE) ou observe transição de `charging` no cartão `Status`.
 - **Resultado esperado:**
-  - Serial imprime `[YBY_TEST] NAME=battery STATUS=PASS DETAIL=...` com `Vbat` entre `3300–4350 mV` e percentual `0–100%`.
-  - Serial imprime `[YBY_TEST] NAME=power STATUS=PASS DETAIL=...` confirmando `ALDO4=0`, `BLDO1=0`, `DC3=0` e `charge_limit<=125mA`.
+  - Serial imprime `[YBY_TEST] NAME=battery STATUS=PASS DETAIL=...` com `bat_present=1`, `Vbat` entre `2800–4450 mV` (típico `3300–4350 mV`) e percentual `0–100%`.
+  - Serial imprime `[YBY_TEST] NAME=power STATUS=PASS DETAIL=...` confirmando `aldo4_lora=0`, `bldo1_gnss=0`, `dc3_gnss=0`, `wifi_off=1` e `chg_lim=125mA` (`<= 125mA`).
+  - Se testado com bateria baixa (`<= 15%` descarregando), confirmar disparo único de `LOW_BATTERY` sem spam repetitivo (rearme apenas ao subir `>= 20%` ou conectar carregador).
 - **Como registrar o resultado:** anotar tensão medida (`mV`), percentual (`%`), estado `VBUS`/`charging` e linhas `[YBY_TEST]`.
 - **Critério de falha:** `Vbat` absurdo (`0 mV` ou `> 4400 mV`), qualquer trilho de LoRa (`ALDO4`) ou GNSS (`BLDO1`/`DC3`) ligado (`=1`), ou falha I2C no AXP2101.
 - **Ação de correção:** interromper uso imediatamente se `ALDO4`/`BLDO1`/`DC3` estiver ativo ou carga exceder `125 mA`; revisar registradores em `components/yby_hal/src/yby_hal_pmu_axp2101.c`.

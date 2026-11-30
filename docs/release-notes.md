@@ -26,18 +26,28 @@ idf.py -p <PORTA_SERIAL> flash monitor
 
 ### Opção B — Usando os binários pré-compilados do artifact de CI
 
-Baixe o artifact `yby-watch-esp32s3-*` do GitHub Actions (`yby-watch.bin`, `bootloader.bin`, `partition-table.bin`, `flash_args`) e execute:
+Baixe o artifact `yby-watch-esp32s3-*` do GitHub Actions (`bootloader/bootloader.bin`, `partition_table/partition-table.bin`, `yby-watch.bin`, `flash_args`, `build-manifest.json`, `SHA256SUMS.txt`).
+
+Primeiro, valide a integridade criptográfica dos binários antes de gravar ou fazer rollback:
+
+```bash
+sha256sum -c SHA256SUMS.txt
+```
+
+Em seguida, grave o firmware usando os mesmos caminhos relativos do `flash_args`:
 
 ```bash
 python3 -m esptool --chip esp32s3 -p <PORTA_SERIAL> -b 460800 \
   --before default_reset --after hard_reset write_flash \
   --flash_mode dio --flash_size 16MB --flash_freq 80m \
-  0x0 bootloader.bin \
-  0x8000 partition-table.bin \
+  0x0 bootloader/bootloader.bin \
+  0x8000 partition_table/partition-table.bin \
   0x30000 yby-watch.bin
 ```
 
-*(O offset `0x30000` corresponde à partição `factory` definida em `partitions.csv`. Alternativamente, no diretório com os arquivos do artifact, execute `python3 -m esptool --chip esp32s3 -p <PORTA_SERIAL> -b 460800 write_flash "@flash_args"`.)*
+*(O offset `0x30000` corresponde à partição `factory` definida em `partitions.csv`. Como o layout do artifact espelha exatamente `flash_args`, você também pode executar diretamente no diretório extraído: `python3 -m esptool --chip esp32s3 -p <PORTA_SERIAL> -b 460800 write_flash "@flash_args"`.)*
+
+> **Bundle de Debug (`yby-watch-debug-*`):** o CI também publica um artifact separado contendo `yby-watch.elf`, `yby-watch.map` e `sdkconfig`. Guarde-o junto ao firmware testado para decodificar backtraces (`xtensa-esp32s3-elf-addr2line -pfiaC -e yby-watch.elf <ENDERECO>`) caso ocorra algum panic em bancada.
 
 Se o relógio não entrar em modo download automaticamente:
 1. Conecte o cabo USB-C de dados.
@@ -122,3 +132,7 @@ idf.py -p <PORTA_SERIAL> flash
 6. **Pareamento BLE físico obrigatório (P0.2):** todas as 6 características GATT exigem link criptografado (LE Secure Connections + bonding em NVS + RPA). Para parear um novo telefone (ex.: Xiaomi 12), execute **2 cliques curtos no botão físico PWR** para abrir a janela de pareamento de `60 s` e confirme o PIN exibido no relógio. Ações sensíveis MCP continuam bloqueadas até aprovação explícita do usuário.
 7. **Safe Mode e Observabilidade (P0.2):** falhas de Display, BLE, IMU ou PMU colocam o firmware em `boot_mode=SAFE_MODE` com degradação controlada sem travar o watchdog, exibem a tela `Safe Mode` (quando o display está operacional) e registram telemetria estruturada (`[YBY_METRIC]`, `[YBY_EVENT]`, `[YBY_ERROR]`, `[BOOT_INFO]`) no serial.
 8. **Design System Nothing-Inspired e Voice Overlay Passivo (P0.2):** todas as 11 telas seguem a paleta estrita monocromática + vermelho `#FF3B30` (`docs/design-system.md`) e os 7 padrões hápticos do sequenciador DRV2605. A tela `Voice Overlay` é estritamente um contrato visual passivo na v0.1 — microfone, ASR, LLM e TTS permanecem desabilitados.
+9. **Hardening de Energia e Segurança Pré-Flash (BLE P1–P10, Energia P1–P9, QA/CI P1–P8):**
+   - **Energia:** LVGL + display + touch FT6336U verdadeiramente pausados em `BODY` (`ST7789 SLPIN + DISPOFF`), `yby_sense` em baixa frequência (`200 ms`) com tela apagada, `yby_power` com polling sob demanda + histerese de bateria baixa (`<= 15%` / `>= 18%`), `BLE` com advertising adaptativo + modo idle/low-duty em `BODY` e pausa em `SLEEP`, wake por GPIO em Light Sleep (`PWR` + `BMA423 INT`) e política de `Deep Sleep` alinhada a `PMU_OK`.
+   - **Segurança BLE:** desconexão automática de peers não autenticados em `10 s`, fail-closed no pareamento quando `NVS`/bond storage indisponível, rate-limit de comandos GATT, escape JSON seguro, confirmação MCP estrita (`allow`/`deny` + `req_id` exato + sem replay) e limpeza de credenciais efêmeras.
+   - **Qualidade/CI:** todas as 7 suítes Unity compiladas com `-Wall -Werror` no CI, runner C puro no host com ASan/UBSan, `parse_boot_diag.py` exigindo `[BOOT_INFO]` + `[PSRAM_DIAG] status=OK`, gate de consistência de versão/tag (`check_release_consistency.py`) e artefatos com `SHA256SUMS.txt` + bundle de debug (`.elf`/`.map`/`sdkconfig`).

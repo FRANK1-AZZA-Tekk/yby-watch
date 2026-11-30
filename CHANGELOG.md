@@ -17,12 +17,22 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - **Linguagem Háptica Consistente (7 Padrões DRV2605 em `components/yby_hal`):**
   - Sequenciador hardware `WAVESEQ1..WAVESEQ8` não-bloqueante (seguro para TWDT) com 7 padrões distintos: `CLICK`, `DOUBLE_CLICK`, `CRITICAL_ALERT`, `ACTION_DONE`, `ERROR`, `FOCUS` e `BOOT_IDENTITY`.
 - **Suítes de Teste Unity por Componente (`components/<comp>/test/`):**
-  - Testes ESP-IDF padrão para `yby_hal`, `yby_power`, `yby_sense`, `yby_ui`, `yby_shell` e `yby_offline`, cobrindo fluxo nominal, falhas, degradação/Safe Mode, políticas de rádio/segurança e recuperação.
-- **Hardening de Segurança BLE (`yby_ble` + `sdkconfig.defaults`):**
+  - Testes ESP-IDF padrão para `yby_hal`, `yby_power`, `yby_sense`, `yby_ui`, `yby_shell`, `yby_offline` e `yby_telemetry`, cobrindo fluxo nominal, falhas, degradação/Safe Mode, políticas de rádio/segurança e recuperação, todos validados em compilação `-Wall -Werror` no CI.
+- **Hardening de Segurança BLE (P1–P10 em `yby_ble` + `sdkconfig.defaults`):**
   - LE Secure Connections obrigatório (`sm_sc=1`, `sm_sc_only=1`, `sm_mitm=1`, legado desabilitado).
   - Bonding persistente em NVS (`ble_store_config_init`) e Privacidade com endereço aleatório resolúvel (RPA, rotação de 900 s).
-  - Pareamento bloqueado por padrão e aberto apenas por ação física intencional (2 cliques curtos no botão PWR -> janela de `60 s` com PIN de 6 dígitos na tela e timeout automático).
-  - Todas as 6 características GATT protegidas por criptografia (`BLE_GATT_CHR_F_READ_ENC` / `BLE_GATT_CHR_F_WRITE_ENC` + verificação de link criptografado em runtime).
+  - Pareamento bloqueado por padrão e aberto apenas por ação física intencional (2 cliques curtos no botão PWR -> janela de `60 s` com PIN de 6 dígitos na tela e timeout automático), desconexão de links não autenticados em `10 s` e rate-limit de escrita GATT.
+  - Todas as 6 características GATT protegidas por criptografia (`BLE_GATT_CHR_F_READ_ENC` / `BLE_GATT_CHR_F_WRITE_ENC` + verificação de link criptografado em runtime), confirmação MCP estrita com proteção contra replay e serialização JSON segura.
+- **Hardening de Energia Pré-Flash (P1–P9 em `yby_hal`, `yby_power`, `yby_sense`, `yby_shell`, `yby_ble`):**
+  - Suspensão real de `ST7789V3` (`DISPOFF` + `SLPIN`), pausa de polling de touch `FT6336U` e suspensão do loop LVGL em `BODY`/`SLEEP`, evitando gasto ocioso com tela apagada.
+  - IMU `BMA423` com redução adaptativa de cadência (`50 ms` ativo -> `200 ms` tela apagada), configuração de interrupção de movimento para wake em Light Sleep (`GPIO14` + `PWR`), e `yby_power` com histerese de bateria baixa (`<= 15%` / `>= 18%`) sem spam de alertas.
+  - BLE com advertising adaptativo (`fast` durante pareamento/atividade, `slow` em `BODY`, pausado em `SLEEP`) e parâmetros de conexão orientados a baixo consumo.
+  - Telemetria `uWh` acumulada e auditoria de consumo documentada em `docs/power-budget.md`.
+- **Hardening de QA, CI/CD e Release (P1–P8):**
+  - Runner de testes unitários C puros no host (`test/host/test_host_pure.c`) compilado e executado no CI com `-Wall -Werror -Wextra -fsanitize=address,undefined`.
+  - Parser `parse_boot_diag.py` endurecido (exige `[BOOT_INFO]` completo, `[PSRAM_DIAG] status=OK`, rejeita `SAFE_MODE` por padrão com `--allow-safe-mode` opcional e alerta `reset_reason` crítico).
+  - Gate automatizado `check_release_consistency.py` garantindo sincronismo entre `YBY_FW_VERSION`, `PROJECT_VER`, `CHANGELOG.md` e `docs/release-notes.md`, e bloqueando tags finais `watch-vX.Y.Z` sem evidência física.
+  - Artifact CI alinhado a `flash_args` com `SHA256SUMS.txt` + `build-manifest.json` e artifact separado de debug (`yby-watch.elf`, `yby-watch.map`, `sdkconfig`).
 - **Safe Mode / Degradação Graciosa (`yby_safe_mode`):**
   - Avaliação automática no boot (`boot_mode=NORMAL` vs `SAFE_MODE`) sem travar a FSM nem disparar Task Watchdog Timer.
   - Display falho -> modo headless (logs + háptico de erro + wake por PWR); BLE falho -> modo `OFFLINE` forçado preservando fila NVS; IMU falho -> gestos desativados mantendo wake por PWR; PMU falho -> bloqueio explícito de deep sleep (`yby_power_set_deep_sleep_blocked(true)`).

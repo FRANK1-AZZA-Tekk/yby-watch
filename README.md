@@ -74,7 +74,7 @@ Pré-requisitos:
 
 - **ESP-IDF v5.4.1** com target `esp32s3` instalado.
 - Python 3.10+ (para scripts de validação em `test/scripts/`).
-- Acesso ao ESP Component Registry na primeira compilação para baixar `lvgl/lvgl` (`^9.2.0`) e `espressif/esp_lvgl_port` (`^2.4.0`).
+- Acesso ao ESP Component Registry na primeira compilação para baixar as versões fixadas em `main/idf_component.yml` (`lvgl/lvgl == 9.6.0~1` e `espressif/esp_lvgl_port == 2.9.2`). *(Nota: o firmware compila com `CONFIG_ESPTOOLPY_FLASHMODE_QIO=y` em runtime enquanto `build/flash_args` usa `--flash_mode dio` para gravação segura do bootloader/tabela de partições.)*
 
 ```bash
 # 1. Carregar ambiente ESP-IDF (Linux / macOS)
