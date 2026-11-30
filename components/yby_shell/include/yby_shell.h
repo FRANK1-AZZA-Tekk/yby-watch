@@ -58,12 +58,27 @@ typedef struct {
     bool require_mcp_confirm;
 } yby_shell_config_t;
 
+typedef struct {
+    yby_state_t state;
+    int64_t now_ms;
+    int64_t last_activity_ms;
+    int64_t last_motion_ms;
+    uint32_t screen_timeout_ms;
+    uint32_t sleep_timeout_ms;
+    bool imu_available;
+    bool focus_active;
+    bool pending_confirm;
+    bool pairing_open;
+    bool safe_mode_screen;
+} yby_shell_idle_input_t;
+
 esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
                           const yby_hal_diag_report_t *boot_diag);
 esp_err_t yby_shell_post_event(const yby_shell_event_t *evt, TickType_t timeout_ticks);
 esp_err_t yby_shell_start_focus(uint32_t duration_sec);
 yby_state_t yby_shell_get_state(void);
 const char *yby_shell_state_str(yby_state_t state);
+yby_state_t yby_shell_eval_idle_transition(const yby_shell_idle_input_t *in);
 
 #ifdef __cplusplus
 }

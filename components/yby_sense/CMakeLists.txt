@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "src/yby_sense.c"
+        "src/yby_sense_pure.c"
     INCLUDE_DIRS
         "include"
     REQUIRES

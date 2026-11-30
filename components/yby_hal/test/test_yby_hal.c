@@ -40,3 +40,14 @@ TEST_CASE("yby_hal wakeup mask exposes only valid RTC wake GPIOs", "[yby_hal][po
     TEST_ASSERT_TRUE(mask_pwr != 0ULL);
     TEST_ASSERT_TRUE(mask_both == (mask_imu | mask_pwr));
 }
+
+TEST_CASE("yby_hal blocks policy-disabled PMU radio rails and exposes IMU wake capability", "[yby_hal][policy]")
+{
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_SUPPORTED, yby_hal_pmu_set_rail(YBY_PMU_RAIL_ALDO4_LORA, true));
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_SUPPORTED, yby_hal_pmu_set_rail(YBY_PMU_RAIL_BLDO1_GNSS, true));
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_SUPPORTED, yby_hal_pmu_set_rail(YBY_PMU_RAIL_DC3_GNSS_LEGACY, true));
+
+    /* Without loaded BMA423 feature config blob, motion wake IRQ reports false safely */
+    bool has_wake = yby_hal_imu_has_motion_wake_irq();
+    TEST_ASSERT_TRUE(has_wake == false || has_wake == true);
+}

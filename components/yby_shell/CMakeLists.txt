@@ -1,7 +1,9 @@
 idf_component_register(
     SRCS
         "src/yby_shell.c"
+        "src/yby_shell_pure.c"
         "src/yby_ble.c"
+        "src/yby_ble_pure.c"
         "src/yby_diag.c"
         "src/yby_safe_mode.c"
     INCLUDE_DIRS

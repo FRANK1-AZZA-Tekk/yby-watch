@@ -1,6 +1,7 @@
 #include <string.h>
 #include "unity.h"
 #include "yby_ble.h"
+#include "yby_diag.h"
 #include "yby_hal.h"
 #include "yby_safe_mode.h"
 #include "yby_shell.h"
@@ -174,4 +175,47 @@ TEST_CASE("yby_hal_rtc_set_time rejects out-of-range fields before hardware writ
     bad.second = 59;
     bad.weekday = 7;
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, yby_hal_rtc_set_time(&bad));
+}
+
+TEST_CASE("yby_shell_eval_idle_transition enforces screen/sleep timeouts and interactive blocks", "[yby_shell][fsm]")
+{
+    yby_shell_idle_input_t in = {
+        .state = YBY_STATE_AWAKE,
+        .now_ms = 20000LL,
+        .last_activity_ms = 5000LL,
+        .last_motion_ms = 0LL,
+        .screen_timeout_ms = 15000U,
+        .sleep_timeout_ms = 600000U,
+        .imu_available = true,
+        .focus_active = false,
+        .pending_confirm = false,
+        .pairing_open = false,
+        .safe_mode_screen = false,
+    };
+    TEST_ASSERT_EQUAL(YBY_STATE_BODY, yby_shell_eval_idle_transition(&in));
+
+    in.pending_confirm = true;
+    TEST_ASSERT_EQUAL(YBY_STATE_AWAKE, yby_shell_eval_idle_transition(&in));
+    in.pending_confirm = false;
+
+    in.pairing_open = true;
+    TEST_ASSERT_EQUAL(YBY_STATE_AWAKE, yby_shell_eval_idle_transition(&in));
+    in.pairing_open = false;
+
+    in.state = YBY_STATE_BODY;
+    in.last_activity_ms = 1000LL;
+    in.last_motion_ms = 500000LL;
+    in.now_ms = 700000LL;
+    TEST_ASSERT_EQUAL(YBY_STATE_BODY, yby_shell_eval_idle_transition(&in));
+
+    in.now_ms = 1100000LL;
+    TEST_ASSERT_EQUAL(YBY_STATE_SLEEP, yby_shell_eval_idle_transition(&in));
+}
+
+TEST_CASE("yby_diag_run_command rejects unknown command with ESP_ERR_INVALID_ARG", "[yby_shell][diag]")
+{
+    char summary[96] = {0};
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG,
+                      yby_diag_run_command("unsupported_cmd_xyz", summary, sizeof(summary)));
+    TEST_ASSERT_NOT_NULL(strstr(summary, "STATUS=FAIL"));
 }

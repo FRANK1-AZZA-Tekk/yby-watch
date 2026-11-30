@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "src/yby_power.c"
+        "src/yby_power_pure.c"
     INCLUDE_DIRS
         "include"
     REQUIRES

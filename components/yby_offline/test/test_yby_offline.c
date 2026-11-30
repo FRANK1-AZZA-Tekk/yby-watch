@@ -99,4 +99,41 @@ TEST_CASE("yby_offline queue tracks explicit drops and recovers via sync drain",
     TEST_ASSERT_EQUAL_UINT32(2, sent);
     TEST_ASSERT_EQUAL_UINT32(2, ok_cnt);
     TEST_ASSERT_EQUAL(ESP_OK, yby_offline_flush_nvs());
+
+    /* Empty queue peek and ack_pop must fail explicitly with ESP_ERR_NOT_FOUND */
+    yby_offline_event_t evt = {0};
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, yby_offline_peek(&evt));
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, yby_offline_ack_pop(999999U));
+
+    /* Mismatched seq_id must leave head intact and return ESP_ERR_INVALID_STATE */
+    TEST_ASSERT_EQUAL(ESP_OK, yby_offline_enqueue(YBY_OFFLINE_EVT_SYSTEM, "seq_guard"));
+    TEST_ASSERT_EQUAL(ESP_OK, yby_offline_peek(&evt));
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, yby_offline_ack_pop(evt.seq_id + 1U));
+    TEST_ASSERT_EQUAL(ESP_OK, yby_offline_ack_pop(evt.seq_id));
+}
+
+TEST_CASE("yby_offline REJECT_NEW policy rejects overflow without overwriting head", "[yby_offline][policy]")
+{
+    yby_offline_config_t cfg = {
+        .partition_name = "offline",
+        .namespace_name = "yby_qr",
+        .max_events = 2,
+        .drop_policy = YBY_OFFLINE_REJECT_NEW,
+    };
+    TEST_ASSERT_EQUAL(ESP_OK, yby_offline_init(&cfg));
+
+    size_t sent = 0;
+    uint32_t ok_cnt = 0;
+    yby_offline_sync_drain(mock_tx_ok, &ok_cnt, &sent);
+
+    TEST_ASSERT_EQUAL(ESP_OK, yby_offline_enqueue(YBY_OFFLINE_EVT_SYSTEM, "keep_1"));
+    TEST_ASSERT_EQUAL(ESP_OK, yby_offline_enqueue(YBY_OFFLINE_EVT_SYSTEM, "keep_2"));
+    TEST_ASSERT_EQUAL(ESP_ERR_NO_MEM, yby_offline_enqueue(YBY_OFFLINE_EVT_SYSTEM, "reject_3"));
+
+    yby_offline_event_t head = {0};
+    TEST_ASSERT_EQUAL(ESP_OK, yby_offline_peek(&head));
+    TEST_ASSERT_EQUAL_STRING("keep_1", head.payload);
+
+    /* Clean up */
+    yby_offline_sync_drain(mock_tx_ok, &ok_cnt, &sent);
 }

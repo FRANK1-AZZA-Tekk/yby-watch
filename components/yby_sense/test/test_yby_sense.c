@@ -3,12 +3,12 @@
 
 TEST_CASE("yby_sense gesture strings cover all supported motion gestures", "[yby_sense]")
 {
-    TEST_ASSERT_EQUAL_STRING("none", yby_sense_gesture_str(YBY_GESTURE_NONE));
-    TEST_ASSERT_EQUAL_STRING("raise_wrist", yby_sense_gesture_str(YBY_GESTURE_RAISE_WRIST));
-    TEST_ASSERT_EQUAL_STRING("wrist_twist", yby_sense_gesture_str(YBY_GESTURE_WRIST_TWIST));
-    TEST_ASSERT_EQUAL_STRING("double_tap", yby_sense_gesture_str(YBY_GESTURE_DOUBLE_TAP));
-    TEST_ASSERT_EQUAL_STRING("inactivity", yby_sense_gesture_str(YBY_GESTURE_INACTIVITY));
-    TEST_ASSERT_EQUAL_STRING("sleep_detected", yby_sense_gesture_str(YBY_GESTURE_SLEEP_DETECTED));
+    TEST_ASSERT_EQUAL_STRING("NONE", yby_sense_gesture_str(YBY_GESTURE_NONE));
+    TEST_ASSERT_EQUAL_STRING("RAISE_WRIST", yby_sense_gesture_str(YBY_GESTURE_RAISE_WRIST));
+    TEST_ASSERT_EQUAL_STRING("WRIST_TWIST", yby_sense_gesture_str(YBY_GESTURE_WRIST_TWIST));
+    TEST_ASSERT_EQUAL_STRING("DOUBLE_TAP", yby_sense_gesture_str(YBY_GESTURE_DOUBLE_TAP));
+    TEST_ASSERT_EQUAL_STRING("INACTIVITY", yby_sense_gesture_str(YBY_GESTURE_INACTIVITY));
+    TEST_ASSERT_EQUAL_STRING("SLEEP_DETECTED", yby_sense_gesture_str(YBY_GESTURE_SLEEP_DETECTED));
 }
 
 TEST_CASE("yby_sense rejects null config and updates thresholds cleanly", "[yby_sense]")

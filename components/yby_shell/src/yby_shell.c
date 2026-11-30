@@ -925,27 +925,27 @@ static void shell_task(void *arg)
                 s_last_activity_ms = last_touch_ms;
             }
 
-            if ((s_state == YBY_STATE_AWAKE || s_state == YBY_STATE_LINKED ||
-                 s_state == YBY_STATE_OFFLINE) &&
-                !s_focus_active &&
-                !s_pending_confirm_active &&
-                !ble_sec.pairing_open &&
-                yby_ui_active_screen() != YBY_UI_SCREEN_SAFE_MODE &&
-                (now - s_last_activity_ms) >= (int64_t)s_cfg.screen_timeout_ms) {
-                yby_ui_return_home();
-                transition_state(YBY_STATE_BODY);
-            } else if (s_state == YBY_STATE_BODY) {
-                /* Require real inactivity across both UI interaction and IMU motion before SLEEP */
-                int64_t last_body_activity_ms = s_last_activity_ms;
-                yby_safe_mode_state_t safe_body = {0};
-                yby_safe_mode_get_state(&safe_body);
-                if (!safe_body.imu_failed) {
-                    int64_t last_motion_ms = yby_sense_get_last_motion_ms();
-                    if (last_motion_ms > last_body_activity_ms) {
-                        last_body_activity_ms = last_motion_ms;
-                    }
-                }
-                if ((now - last_body_activity_ms) >= (int64_t)s_cfg.sleep_timeout_ms) {
+            yby_safe_mode_state_t safe_body = {0};
+            yby_safe_mode_get_state(&safe_body);
+            yby_shell_idle_input_t idle_in = {
+                .state = s_state,
+                .now_ms = now,
+                .last_activity_ms = s_last_activity_ms,
+                .last_motion_ms = safe_body.imu_failed ? 0LL : yby_sense_get_last_motion_ms(),
+                .screen_timeout_ms = s_cfg.screen_timeout_ms,
+                .sleep_timeout_ms = s_cfg.sleep_timeout_ms,
+                .imu_available = !safe_body.imu_failed,
+                .focus_active = s_focus_active,
+                .pending_confirm = s_pending_confirm_active,
+                .pairing_open = ble_sec.pairing_open,
+                .safe_mode_screen = (yby_ui_active_screen() == YBY_UI_SCREEN_SAFE_MODE),
+            };
+            yby_state_t next_idle = yby_shell_eval_idle_transition(&idle_in);
+            if (next_idle != s_state) {
+                if (next_idle == YBY_STATE_BODY) {
+                    yby_ui_return_home();
+                    transition_state(YBY_STATE_BODY);
+                } else if (next_idle == YBY_STATE_SLEEP) {
                     yby_offline_flush_nvs();
                     transition_state(YBY_STATE_SLEEP);
                 }
