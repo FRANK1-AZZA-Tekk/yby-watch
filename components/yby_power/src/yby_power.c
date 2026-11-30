@@ -30,6 +30,7 @@ static yby_power_event_cb_t s_cb = NULL;
 static void *s_cb_ctx = NULL;
 static int64_t s_mode_entered_ms = 0;
 static bool s_initialized = false;
+static bool s_deep_sleep_blocked = false;
 
 static int64_t now_ms(void)
 {
@@ -81,6 +82,7 @@ static void poll_pmu_once(bool notify_cb)
             low_bat = (pmu.battery_present && !pmu.charging && pmu.battery_pct <= 15U);
         }
         s_telemetry.wifi_off = s_cfg.keep_wifi_off;
+        s_telemetry.deep_sleep_blocked = s_deep_sleep_blocked;
         snap = s_telemetry;
         xSemaphoreGive(s_lock);
     }
@@ -234,6 +236,23 @@ esp_err_t yby_power_set_mode(yby_power_mode_t mode)
     return ESP_OK;
 }
 
+void yby_power_set_deep_sleep_blocked(bool blocked)
+{
+    s_deep_sleep_blocked = blocked;
+    if (s_initialized && s_lock != NULL && xSemaphoreTake(s_lock, pdMS_TO_TICKS(100)) == pdTRUE) {
+        s_telemetry.deep_sleep_blocked = blocked;
+        xSemaphoreGive(s_lock);
+    }
+    if (blocked) {
+        ESP_LOGW(TAG, "Deep sleep BLOCKED (PMU Safe Mode)");
+    }
+}
+
+bool yby_power_is_deep_sleep_blocked(void)
+{
+    return s_deep_sleep_blocked;
+}
+
 esp_err_t yby_power_enter_light_sleep(bool wake_imu, bool wake_pwr_btn)
 {
     if (!s_initialized) {
@@ -259,6 +278,10 @@ esp_err_t yby_power_enter_light_sleep(bool wake_imu, bool wake_pwr_btn)
 esp_err_t yby_power_enter_deep_sleep(bool wake_imu, bool wake_pwr_btn, uint32_t timer_sec)
 {
     if (!s_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_deep_sleep_blocked) {
+        ESP_LOGE(TAG, "Refusing deep sleep: PMU failed (Safe Mode active)");
         return ESP_ERR_INVALID_STATE;
     }
     yby_power_set_mode(YBY_PWR_MODE_SLEEP);

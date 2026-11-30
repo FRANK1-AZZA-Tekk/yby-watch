@@ -130,6 +130,7 @@ typedef enum {
     YBY_HAPTIC_CLICK = 1,       /* Strong Click 100% */
     YBY_HAPTIC_DOUBLE_CLICK = 10, /* Double Click 100% */
     YBY_HAPTIC_ALERT = 14,      /* Strong Buzz */
+    YBY_HAPTIC_ERROR = 15,      /* 750 ms Alert 100% (Safe Mode / hardware error) */
     YBY_HAPTIC_CONFIRM = 47,    /* Buzz 1 100% */
 } yby_haptic_effect_t;
 

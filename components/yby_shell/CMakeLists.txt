@@ -3,6 +3,7 @@ idf_component_register(
         "src/yby_shell.c"
         "src/yby_ble.c"
         "src/yby_diag.c"
+        "src/yby_safe_mode.c"
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS

@@ -4,6 +4,7 @@
 #include "yby_hal.h"
 #include "yby_offline.h"
 #include "yby_power.h"
+#include "yby_safe_mode.h"
 #include "yby_sense.h"
 #include "yby_ui.h"
 
@@ -73,6 +74,12 @@ static void transition_state(yby_state_t next)
 
 static void refresh_hud(void)
 {
+    yby_safe_mode_state_t safe = {0};
+    yby_safe_mode_get_state(&safe);
+    if (safe.display_failed) {
+        return;
+    }
+
     yby_rtc_time_t rtc = {0};
     yby_hal_rtc_get_time(&rtc);
 
@@ -91,7 +98,10 @@ static void refresh_hud(void)
     hud.silent_mode = s_silent_mode;
     hud.offline_count = qst.count;
 
-    if (s_silent_mode) {
+    if (yby_safe_mode_is_active()) {
+        snprintf(hud.system_status, sizeof(hud.system_status), "%s (SAFE)",
+                 yby_shell_state_str(s_state));
+    } else if (s_silent_mode) {
         snprintf(hud.system_status, sizeof(hud.system_status), "%s (SIL)",
                  yby_shell_state_str(s_state));
     } else {
@@ -164,8 +174,13 @@ static void sync_offline_queue_if_linked(void)
 
 static void wake_to_active_session(void)
 {
+    yby_safe_mode_state_t safe = {0};
+    yby_safe_mode_get_state(&safe);
+
     s_last_activity_ms = now_ms();
-    if (s_ble_linked) {
+    if (safe.ble_failed) {
+        transition_state(YBY_STATE_OFFLINE);
+    } else if (s_ble_linked) {
         transition_state(YBY_STATE_LINKED);
     } else {
         yby_offline_stats_t qst = {0};
@@ -637,13 +652,24 @@ esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
         return ESP_ERR_NO_MEM;
     }
 
+    yby_safe_mode_state_t safe = {0};
+    yby_safe_mode_get_state(&safe);
+
     /* Wire subsystem callbacks -> FreeRTOS event queue */
-    yby_sense_register_callback(sense_cb, NULL);
+    if (!safe.imu_failed) {
+        yby_sense_register_callback(sense_cb, NULL);
+    }
     yby_power_register_callback(power_cb, NULL);
-    yby_ui_register_action_callback(ui_action_cb, NULL);
+    if (!safe.display_failed) {
+        yby_ui_register_action_callback(ui_action_cb, NULL);
+    }
 
     yby_power_start();
-    yby_sense_start();
+    if (!safe.imu_failed) {
+        yby_sense_start();
+    } else {
+        ESP_LOGW(TAG, "Safe Mode: sense task skipped (IMU failed); PWR wake active");
+    }
 
     yby_ble_callbacks_t ble_cbs = {
         .on_connected = ble_on_connected,
@@ -660,7 +686,11 @@ esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
     };
     esp_err_t ble_err = yby_ble_init(cfg->device_name, &ble_cbs, NULL);
     if (ble_err != ESP_OK) {
-        ESP_LOGW(TAG, "BLE init degraded (%s); running offline-first", esp_err_to_name(ble_err));
+        yby_safe_mode_mark_ble_failed(esp_err_to_name(ble_err));
+        yby_safe_mode_signal_error_haptic();
+        s_state = YBY_STATE_OFFLINE;
+        ESP_LOGW(TAG, "BLE init degraded (%s); forcing OFFLINE mode with local NVS queue",
+                 esp_err_to_name(ble_err));
     }
 
     BaseType_t ok = xTaskCreate(shell_task,
@@ -673,7 +703,8 @@ esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
         return ESP_ERR_NO_MEM;
     }
 
-    ESP_LOGI(TAG, "Shell FSM started (state=%s, screen_timeout=%lums, sleep_timeout=%lums, ble_timeout=%lums)",
+    ESP_LOGI(TAG, "Shell FSM started (boot_mode=%s, state=%s, screen_timeout=%lums, sleep_timeout=%lums, ble_timeout=%lums)",
+             yby_safe_mode_boot_str(),
              yby_shell_state_str(s_state),
              (unsigned long)s_cfg.screen_timeout_ms,
              (unsigned long)s_cfg.sleep_timeout_ms,

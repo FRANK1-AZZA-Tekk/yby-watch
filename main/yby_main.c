@@ -2,6 +2,7 @@
 #include "yby_hal.h"
 #include "yby_offline.h"
 #include "yby_power.h"
+#include "yby_safe_mode.h"
 #include "yby_sense.h"
 #include "yby_shell.h"
 #include "yby_ui.h"
@@ -28,6 +29,12 @@ void app_main(void)
         }
     }
 
+    yby_safe_mode_state_t safe = {0};
+    yby_safe_mode_get_state(&safe);
+    if (safe.failure_count == 0 && !yby_safe_mode_is_active()) {
+        yby_safe_mode_evaluate_hal(&diag_report, &safe);
+    }
+
     yby_offline_config_t offline_cfg = {
         .partition_name = "offline",
         .namespace_name = "yby_q",
@@ -52,40 +59,56 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Power service init degraded (%s)", esp_err_to_name(err));
     }
-
-    yby_sense_config_t sense_cfg = {
-        .debounce_ms = YBY_GESTURE_DEBOUNCE_MS,
-        .inactivity_ms = YBY_INACTIVITY_THRESHOLD_MS,
-        .sleep_detect_ms = YBY_SLEEP_DETECTION_MS,
-        .task_priority = YBY_TASK_PRIO_SENSE,
-        .task_stack_bytes = YBY_TASK_STACK_SENSE,
-        .enable_raise_to_wake = true,
-        .enable_wrist_twist = true,
-        .enable_double_tap = true,
-        .thresholds = {
-            .sample_period_ms = YBY_SENSE_SAMPLE_PERIOD_MS,
-            .motion_delta_mg = YBY_SENSE_MOTION_DELTA_MG,
-            .raise_z_min_mg = YBY_SENSE_RAISE_Z_MIN_MG,
-            .raise_delta_z_mg = YBY_SENSE_RAISE_DELTA_Z_MG,
-            .twist_delta_x_mg = YBY_SENSE_TWIST_DELTA_X_MG,
-            .tap_peak_mg = YBY_SENSE_TAP_PEAK_MG,
-            .double_tap_min_ms = YBY_SENSE_DOUBLE_TAP_MIN_MS,
-            .double_tap_max_ms = YBY_SENSE_DOUBLE_TAP_MAX_MS,
-        },
-    };
-    err = yby_sense_init(&sense_cfg);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Sense service init degraded (%s)", esp_err_to_name(err));
+    if (safe.pmu_failed) {
+        yby_power_set_deep_sleep_blocked(true);
+        yby_safe_mode_signal_error_haptic();
+        ESP_LOGE(TAG, "Safe Mode (PMU): deep sleep blocked; watch remains awake/safe");
     }
 
-    yby_ui_config_t ui_cfg = {
-        .default_brightness_pct = YBY_DEFAULT_BRIGHTNESS_PCT,
-        .task_priority = YBY_TASK_PRIO_UI,
-        .task_stack_bytes = YBY_TASK_STACK_UI,
-    };
-    err = yby_ui_init(&ui_cfg);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "UI service init degraded (%s)", esp_err_to_name(err));
+    if (safe.imu_failed) {
+        ESP_LOGW(TAG, "Safe Mode (IMU): gestures disabled; PWR button wake remains active");
+    } else {
+        yby_sense_config_t sense_cfg = {
+            .debounce_ms = YBY_GESTURE_DEBOUNCE_MS,
+            .inactivity_ms = YBY_INACTIVITY_THRESHOLD_MS,
+            .sleep_detect_ms = YBY_SLEEP_DETECTION_MS,
+            .task_priority = YBY_TASK_PRIO_SENSE,
+            .task_stack_bytes = YBY_TASK_STACK_SENSE,
+            .enable_raise_to_wake = true,
+            .enable_wrist_twist = true,
+            .enable_double_tap = true,
+            .thresholds = {
+                .sample_period_ms = YBY_SENSE_SAMPLE_PERIOD_MS,
+                .motion_delta_mg = YBY_SENSE_MOTION_DELTA_MG,
+                .raise_z_min_mg = YBY_SENSE_RAISE_Z_MIN_MG,
+                .raise_delta_z_mg = YBY_SENSE_RAISE_DELTA_Z_MG,
+                .twist_delta_x_mg = YBY_SENSE_TWIST_DELTA_X_MG,
+                .tap_peak_mg = YBY_SENSE_TAP_PEAK_MG,
+                .double_tap_min_ms = YBY_SENSE_DOUBLE_TAP_MIN_MS,
+                .double_tap_max_ms = YBY_SENSE_DOUBLE_TAP_MAX_MS,
+            },
+        };
+        err = yby_sense_init(&sense_cfg);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Sense service init degraded (%s)", esp_err_to_name(err));
+        }
+    }
+
+    if (safe.display_failed) {
+        ESP_LOGW(TAG, "Safe Mode (Display): skipping LVGL UI; running headless with logs/haptic/PWR");
+        yby_safe_mode_signal_error_haptic();
+    } else {
+        yby_ui_config_t ui_cfg = {
+            .default_brightness_pct = YBY_DEFAULT_BRIGHTNESS_PCT,
+            .task_priority = YBY_TASK_PRIO_UI,
+            .task_stack_bytes = YBY_TASK_STACK_UI,
+        };
+        err = yby_ui_init(&ui_cfg);
+        if (err != ESP_OK) {
+            yby_safe_mode_mark_display_failed(esp_err_to_name(err));
+            yby_safe_mode_signal_error_haptic();
+            ESP_LOGW(TAG, "UI service init degraded (%s); continuing headless", esp_err_to_name(err));
+        }
     }
 
     yby_shell_config_t shell_cfg = {
@@ -104,5 +127,6 @@ void app_main(void)
         ESP_LOGE(TAG, "Shell start failed (%s)", esp_err_to_name(err));
     }
 
-    ESP_LOGI(TAG, "YBY Watch Core v%s running (BLE-first, offline-first)", YBY_FW_VERSION);
+    ESP_LOGI(TAG, "YBY Watch Core v%s running (mode=%s, BLE-first, offline-first)",
+             YBY_FW_VERSION, yby_safe_mode_boot_str());
 }

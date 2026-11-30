@@ -44,6 +44,7 @@ typedef struct {
     bool lora_off;
     bool gnss_off;
     bool wifi_off;
+    bool deep_sleep_blocked;
     yby_power_mode_t current_mode;
     uint64_t mode_time_ms[YBY_PWR_MODE_COUNT];
     uint32_t estimated_uwh;
@@ -57,6 +58,8 @@ esp_err_t yby_power_init(const yby_power_config_t *cfg);
 void yby_power_register_callback(yby_power_event_cb_t cb, void *ctx);
 esp_err_t yby_power_start(void);
 esp_err_t yby_power_set_mode(yby_power_mode_t mode);
+void yby_power_set_deep_sleep_blocked(bool blocked);
+bool yby_power_is_deep_sleep_blocked(void);
 esp_err_t yby_power_enter_light_sleep(bool wake_imu, bool wake_pwr_btn);
 esp_err_t yby_power_enter_deep_sleep(bool wake_imu, bool wake_pwr_btn, uint32_t timer_sec);
 esp_err_t yby_power_get_telemetry(yby_power_telemetry_t *out);
