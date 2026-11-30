@@ -11,23 +11,63 @@
 static const char *TAG = "yby_ui";
 
 static bool s_ui_ready = false;
+static volatile bool s_ui_active = true;
 static lv_display_t *s_disp = NULL;
 static lv_indev_t *s_indev = NULL;
 static yby_ui_action_cb_t s_action_cb = NULL;
 static void *s_action_ctx = NULL;
+static yby_ui_touch_activity_cb_t s_touch_cb = NULL;
+static void *s_touch_ctx = NULL;
+static bool s_touch_prev_pressed = false;
 static yby_ui_screen_t s_active_screen = YBY_UI_SCREEN_BOOT;
 
 static void touch_indev_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
+    if (!s_ui_active) {
+        s_touch_prev_pressed = false;
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
     yby_touch_point_t pt = {0};
     if (yby_hal_touch_read(&pt) == ESP_OK && pt.pressed) {
         data->state = LV_INDEV_STATE_PRESSED;
         data->point.x = (int32_t)pt.x;
         data->point.y = (int32_t)pt.y;
+        if (!s_touch_prev_pressed && s_touch_cb != NULL) {
+            s_touch_cb(s_touch_ctx);
+        }
+        s_touch_prev_pressed = true;
     } else {
+        if (s_touch_prev_pressed && s_touch_cb != NULL) {
+            s_touch_cb(s_touch_ctx);
+        }
+        s_touch_prev_pressed = false;
         data->state = LV_INDEV_STATE_RELEASED;
     }
+}
+
+void yby_ui_register_touch_activity_callback(yby_ui_touch_activity_cb_t cb, void *ctx)
+{
+    s_touch_cb = cb;
+    s_touch_ctx = ctx;
+}
+
+void yby_ui_set_active(bool active)
+{
+    s_ui_active = active;
+    if (!s_ui_ready || s_indev == NULL) {
+        return;
+    }
+    if (lvgl_port_lock(100)) {
+        lv_indev_enable(s_indev, active);
+        lvgl_port_unlock();
+    }
+}
+
+bool yby_ui_is_active(void)
+{
+    return s_ui_active;
 }
 
 void yby_ui_set_active_screen(yby_ui_screen_t screen)

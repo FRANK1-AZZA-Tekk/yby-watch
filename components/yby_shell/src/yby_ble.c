@@ -1181,6 +1181,28 @@ esp_err_t yby_ble_restart_advertising(void)
     return ESP_OK;
 }
 
+esp_err_t yby_ble_stop_for_sleep(void)
+{
+    bool started = false;
+    uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
+
+    portENTER_CRITICAL(&s_ble_mux);
+    started = s_ble_started;
+    handle = s_conn_handle;
+    portEXIT_CRITICAL(&s_ble_mux);
+
+    if (!started) {
+        return ESP_OK;
+    }
+    if (ble_gap_adv_active()) {
+        (void)ble_gap_adv_stop();
+    }
+    if (handle != BLE_HS_CONN_HANDLE_NONE) {
+        (void)ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+    }
+    return ESP_OK;
+}
+
 esp_err_t yby_ble_open_pairing_window(uint32_t duration_ms)
 {
     bool started = false;

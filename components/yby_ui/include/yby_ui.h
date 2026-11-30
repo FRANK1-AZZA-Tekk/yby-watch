@@ -136,9 +136,11 @@ typedef struct {
 } yby_ui_diag_t;
 
 typedef void (*yby_ui_action_cb_t)(yby_ui_action_t action, uint32_t request_id, void *ctx);
+typedef void (*yby_ui_touch_activity_cb_t)(void *ctx);
 
 esp_err_t yby_ui_init(const yby_ui_config_t *cfg);
 void yby_ui_register_action_callback(yby_ui_action_cb_t cb, void *ctx);
+void yby_ui_register_touch_activity_callback(yby_ui_touch_activity_cb_t cb, void *ctx);
 
 /* Core screens (1-3) */
 esp_err_t yby_ui_show_boot(const yby_ui_boot_state_t *boot);
@@ -157,6 +159,10 @@ esp_err_t yby_ui_show_focus(const yby_ui_focus_t *focus);
 esp_err_t yby_ui_show_voice_overlay(const yby_ui_voice_t *voice);
 esp_err_t yby_ui_show_safe_mode(const yby_ui_safe_mode_t *safe_mode);
 esp_err_t yby_ui_show_diagnostic(const yby_ui_diag_t *diag);
+
+/* Pause/resume LVGL touch input polling when display sleeps (BODY/SLEEP) */
+void yby_ui_set_active(bool active);
+bool yby_ui_is_active(void);
 
 /* Introspection (safe to call headless / in unit tests) */
 yby_ui_screen_t yby_ui_active_screen(void);

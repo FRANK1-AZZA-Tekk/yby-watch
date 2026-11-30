@@ -57,6 +57,7 @@ esp_err_t yby_ble_open_pairing_window(uint32_t duration_ms);
 void yby_ble_close_pairing_window(const char *reason);
 void yby_ble_check_pairing_timeout(void);
 esp_err_t yby_ble_restart_advertising(void);
+esp_err_t yby_ble_stop_for_sleep(void);
 
 esp_err_t yby_ble_disconnect_timeout(void);
 esp_err_t yby_ble_notify_telemetry(const char *payload);

@@ -39,4 +39,13 @@ TEST_CASE("yby_sense rejects null config and updates thresholds cleanly", "[yby_
     TEST_ASSERT_EQUAL(ESP_OK, yby_sense_init(&cfg));
     TEST_ASSERT_EQUAL(ESP_OK, yby_sense_update_config(&cfg));
     TEST_ASSERT_TRUE(yby_sense_get_last_motion_ms() >= 0);
+
+    /* Low-power mode aligns SLEEP polling with BMA423 12.5 Hz ODR without breaking normal 20 Hz */
+    TEST_ASSERT_EQUAL_UINT32(50, yby_sense_effective_sample_period_ms(50, false));
+    TEST_ASSERT_EQUAL_UINT32(100, yby_sense_effective_sample_period_ms(50, true));
+    TEST_ASSERT_EQUAL_UINT32(150, yby_sense_effective_sample_period_ms(150, true));
+    yby_sense_set_low_power(true);
+    TEST_ASSERT_TRUE(yby_sense_is_low_power());
+    yby_sense_set_low_power(false);
+    TEST_ASSERT_FALSE(yby_sense_is_low_power());
 }

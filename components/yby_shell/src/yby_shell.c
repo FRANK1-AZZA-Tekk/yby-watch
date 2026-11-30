@@ -51,6 +51,7 @@ static int64_t s_pending_confirm_deadline_ms = 0;
 static char s_last_sync_hhmm[16] = "--:--";
 static yby_ui_diag_t s_diag_ui = {0};
 static int64_t s_last_activity_ms = 0;
+static int64_t s_last_touch_activity_ms = 0;
 static int64_t s_session_start_ms = 0;
 static int64_t s_pwr_last_click_ms = 0;
 static uint8_t s_pwr_click_count = 0;
@@ -89,6 +90,11 @@ static void transition_state(yby_state_t next)
     portEXIT_CRITICAL(&s_shell_mux);
     yby_telemetry_metric_str("state", yby_shell_state_str(next));
 
+    if (!will_be_active) {
+        yby_ui_set_active(false);
+    }
+    yby_sense_set_low_power(next == YBY_STATE_SLEEP);
+
     switch (next) {
         case YBY_STATE_BODY:    yby_power_set_mode(YBY_PWR_MODE_BODY); break;
         case YBY_STATE_AWAKE:   yby_power_set_mode(YBY_PWR_MODE_AWAKE); break;
@@ -96,6 +102,10 @@ static void transition_state(yby_state_t next)
         case YBY_STATE_OFFLINE: yby_power_set_mode(YBY_PWR_MODE_OFFLINE); break;
         case YBY_STATE_SLEEP:   yby_power_set_mode(YBY_PWR_MODE_SLEEP); break;
         default: break;
+    }
+
+    if (will_be_active) {
+        yby_ui_set_active(true);
     }
 
     if (!was_active && will_be_active) {
@@ -423,6 +433,13 @@ static void power_cb(yby_power_event_t pwr_evt, const yby_power_telemetry_t *tel
     yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
 }
 
+static void power_pre_sleep_hook(bool deep_sleep, void *ctx)
+{
+    (void)deep_sleep;
+    (void)ctx;
+    yby_ble_stop_for_sleep();
+}
+
 static void ui_action_cb(yby_ui_action_t action, uint32_t req_id, void *ctx)
 {
     (void)ctx;
@@ -432,6 +449,17 @@ static void ui_action_cb(yby_ui_action_t action, uint32_t req_id, void *ctx)
         .code = (int32_t)action,
     };
     yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void ui_touch_activity_cb(void *ctx)
+{
+    (void)ctx;
+    int64_t t = now_ms();
+    portENTER_CRITICAL(&s_shell_mux);
+    if (t > s_last_touch_activity_ms) {
+        s_last_touch_activity_ms = t;
+    }
+    portEXIT_CRITICAL(&s_shell_mux);
 }
 
 static void ble_on_connected(void *ctx)
@@ -888,6 +916,15 @@ static void shell_task(void *arg)
             yby_ble_sec_info_t ble_sec = {0};
             yby_ble_get_sec_info(&ble_sec);
 
+            /* Fold general screen touch activity into session inactivity timer */
+            int64_t last_touch_ms = 0;
+            portENTER_CRITICAL(&s_shell_mux);
+            last_touch_ms = s_last_touch_activity_ms;
+            portEXIT_CRITICAL(&s_shell_mux);
+            if (last_touch_ms > s_last_activity_ms) {
+                s_last_activity_ms = last_touch_ms;
+            }
+
             if ((s_state == YBY_STATE_AWAKE || s_state == YBY_STATE_LINKED ||
                  s_state == YBY_STATE_OFFLINE) &&
                 !s_focus_active &&
@@ -897,10 +934,42 @@ static void shell_task(void *arg)
                 (now - s_last_activity_ms) >= (int64_t)s_cfg.screen_timeout_ms) {
                 yby_ui_return_home();
                 transition_state(YBY_STATE_BODY);
-            } else if (s_state == YBY_STATE_BODY &&
-                       (now - s_last_activity_ms) >= (int64_t)s_cfg.sleep_timeout_ms) {
-                yby_offline_flush_nvs();
-                transition_state(YBY_STATE_SLEEP);
+            } else if (s_state == YBY_STATE_BODY) {
+                /* Require real inactivity across both UI interaction and IMU motion before SLEEP */
+                int64_t last_body_activity_ms = s_last_activity_ms;
+                yby_safe_mode_state_t safe_body = {0};
+                yby_safe_mode_get_state(&safe_body);
+                if (!safe_body.imu_failed) {
+                    int64_t last_motion_ms = yby_sense_get_last_motion_ms();
+                    if (last_motion_ms > last_body_activity_ms) {
+                        last_body_activity_ms = last_motion_ms;
+                    }
+                }
+                if ((now - last_body_activity_ms) >= (int64_t)s_cfg.sleep_timeout_ms) {
+                    yby_offline_flush_nvs();
+                    transition_state(YBY_STATE_SLEEP);
+                }
+            }
+
+            if (s_state == YBY_STATE_SLEEP &&
+                !s_ble_linked &&
+                !ble_sec.pairing_open &&
+                !s_pending_confirm_active &&
+                !yby_power_is_deep_sleep_blocked() &&
+                s_pwr_click_count == 0 &&
+                uxQueueMessagesWaiting(s_evt_queue) == 0) {
+                yby_safe_mode_state_t safe_now = {0};
+                yby_safe_mode_get_state(&safe_now);
+                bool imu_wake = (!safe_now.imu_failed && yby_hal_imu_has_motion_wake_irq());
+                if (!safe_now.imu_failed) {
+                    yby_hal_imu_clear_irqs();
+                }
+                if (yby_power_enter_light_sleep(imu_wake, true) == ESP_OK) {
+                    if (!safe_now.ble_failed) {
+                        yby_ble_restart_advertising();
+                    }
+                    wake_to_active_session();
+                }
             }
 
             if (s_state != YBY_STATE_BODY && s_state != YBY_STATE_SLEEP) {
@@ -939,8 +1008,10 @@ esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
         yby_sense_register_callback(sense_cb, NULL);
     }
     yby_power_register_callback(power_cb, NULL);
+    yby_power_register_pre_sleep_hook(power_pre_sleep_hook, NULL);
     if (!safe.display_failed) {
         yby_ui_register_action_callback(ui_action_cb, NULL);
+        yby_ui_register_touch_activity_callback(ui_touch_activity_cb, NULL);
     }
 
     yby_power_start();

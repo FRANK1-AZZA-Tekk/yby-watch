@@ -48,6 +48,9 @@ esp_err_t yby_sense_init(const yby_sense_config_t *cfg);
 void yby_sense_register_callback(yby_sense_cb_t cb, void *ctx);
 esp_err_t yby_sense_start(void);
 esp_err_t yby_sense_update_config(const yby_sense_config_t *cfg);
+void yby_sense_set_low_power(bool low_power);
+bool yby_sense_is_low_power(void);
+uint32_t yby_sense_effective_sample_period_ms(uint32_t base_period_ms, bool low_power);
 int64_t yby_sense_get_last_motion_ms(void);
 const char *yby_sense_gesture_str(yby_gesture_t gesture);
 

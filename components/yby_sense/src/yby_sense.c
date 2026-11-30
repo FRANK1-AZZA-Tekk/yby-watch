@@ -28,8 +28,30 @@ static TaskHandle_t s_task = NULL;
 static yby_sense_cb_t s_cb = NULL;
 static void *s_cb_ctx = NULL;
 static bool s_initialized = false;
+static volatile bool s_low_power_mode = false;
 static int64_t s_last_motion_ms = 0;
 static uint32_t s_gestures_total = 0;
+
+#define YBY_SENSE_LOW_POWER_MIN_PERIOD_MS 100U
+
+uint32_t yby_sense_effective_sample_period_ms(uint32_t base_period_ms, bool low_power)
+{
+    uint32_t p = (base_period_ms > 0U) ? base_period_ms : YBY_SENSE_DEFAULT_SAMPLE_MS;
+    if (low_power && p < YBY_SENSE_LOW_POWER_MIN_PERIOD_MS) {
+        return YBY_SENSE_LOW_POWER_MIN_PERIOD_MS;
+    }
+    return p;
+}
+
+void yby_sense_set_low_power(bool low_power)
+{
+    s_low_power_mode = low_power;
+}
+
+bool yby_sense_is_low_power(void)
+{
+    return s_low_power_mode;
+}
 
 static const char *gesture_event_name(yby_gesture_t g)
 {
@@ -162,8 +184,9 @@ static void sense_task(void *arg)
             emit_gesture(YBY_GESTURE_SLEEP_DETECTED, ts);
         }
 
-        /* Yield regularly — never starve Task WDT */
-        vTaskDelay(pdMS_TO_TICKS(th->sample_period_ms));
+        /* Yield regularly — align SLEEP polling with BMA423 12.5 Hz ODR; never starve Task WDT */
+        uint32_t sleep_ms = yby_sense_effective_sample_period_ms(th->sample_period_ms, s_low_power_mode);
+        vTaskDelay(pdMS_TO_TICKS(sleep_ms));
     }
 }
 

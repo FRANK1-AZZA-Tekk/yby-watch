@@ -24,6 +24,10 @@ static yby_ui_comp_action_row_t s_home_actions;
 /* Boot screen dot-matrix logo state */
 static yby_dotmatrix_state_t s_boot_logo_dm;
 
+/* Cached HUD snapshot to skip redundant 1 Hz LVGL redraws / SPI DMA bursts */
+static yby_ui_hud_state_t s_last_hud = {0};
+static bool s_hud_initialized = false;
+
 static void on_status_clicked(lv_event_t *e)
 {
     (void)e;
@@ -92,6 +96,8 @@ void yby_ui_clear_overlay_async(void)
 void yby_ui_hud_build(lv_obj_t *parent)
 {
     s_root = parent;
+    s_hud_initialized = false;
+    memset(&s_last_hud, 0, sizeof(s_last_hud));
     yby_ui_style_screen(parent);
 
     /* Component 1: YBY Status Bar (brand + Connection Indicator + Battery Meter) */
@@ -131,34 +137,61 @@ void yby_ui_hud_apply_state(const yby_ui_hud_state_t *state)
         return;
     }
 
-    yby_ui_comp_status_bar_update(&s_status_bar,
-                                  state->ble_connected,
-                                  state->ble_pairing,
-                                  state->battery_pct,
-                                  state->charging);
+    const bool first = !s_hud_initialized;
+    const bool status_bar_changed = first ||
+        state->ble_connected != s_last_hud.ble_connected ||
+        state->ble_pairing != s_last_hud.ble_pairing ||
+        state->battery_pct != s_last_hud.battery_pct ||
+        state->charging != s_last_hud.charging;
+    const bool clock_changed = first ||
+        state->hour != s_last_hud.hour ||
+        state->minute != s_last_hud.minute;
+    const bool fsm_changed = first ||
+        state->offline_count != s_last_hud.offline_count ||
+        strncmp(state->system_status, s_last_hud.system_status, sizeof(state->system_status)) != 0;
+    const bool silent_changed = first ||
+        state->silent_mode != s_last_hud.silent_mode;
 
-    yby_ui_comp_clock_update(&s_clock, state->hour, state->minute);
-
-    const char *fsm = state->system_status[0] ? state->system_status : "AWAKE";
-    bool is_offline_fsm = (strcmp(fsm, "OFFLINE") == 0);
-    if (state->offline_count > 0U || is_offline_fsm) {
-        char banner_buf[40];
-        if (state->offline_count > 0U) {
-            snprintf(banner_buf, sizeof(banner_buf), "%s // Q:%u",
-                     is_offline_fsm ? "OFFLINE" : fsm,
-                     (unsigned)state->offline_count);
-        } else {
-            snprintf(banner_buf, sizeof(banner_buf), "OFFLINE // SEM LINK");
-        }
-        lv_obj_set_hidden(s_lbl_fsm, true);
-        yby_ui_comp_offline_banner_set(&s_offline_banner, true, banner_buf);
-    } else {
-        yby_ui_comp_offline_banner_set(&s_offline_banner, false, NULL);
-        lv_label_set_text(s_lbl_fsm, fsm);
-        lv_obj_set_hidden(s_lbl_fsm, false);
+    if (!status_bar_changed && !clock_changed && !fsm_changed && !silent_changed) {
+        return;
     }
 
-    if (s_home_actions.btn_primary != NULL && s_home_actions.lbl_primary != NULL) {
+    if (status_bar_changed) {
+        yby_ui_comp_status_bar_update(&s_status_bar,
+                                      state->ble_connected,
+                                      state->ble_pairing,
+                                      state->battery_pct,
+                                      state->charging);
+    }
+
+    if (clock_changed) {
+        yby_ui_comp_clock_update(&s_clock, state->hour, state->minute);
+    }
+
+    if (fsm_changed) {
+        const char *fsm = state->system_status[0] ? state->system_status : "AWAKE";
+        bool is_offline_fsm = (strcmp(fsm, "OFFLINE") == 0);
+        if (state->offline_count > 0U || is_offline_fsm) {
+            char banner_buf[40];
+            if (state->offline_count > 0U) {
+                snprintf(banner_buf, sizeof(banner_buf), "%s // Q:%u",
+                         is_offline_fsm ? "OFFLINE" : fsm,
+                         (unsigned)state->offline_count);
+            } else {
+                snprintf(banner_buf, sizeof(banner_buf), "OFFLINE // SEM LINK");
+            }
+            lv_obj_set_hidden(s_lbl_fsm, true);
+            yby_ui_comp_offline_banner_set(&s_offline_banner, true, banner_buf);
+        } else {
+            yby_ui_comp_offline_banner_set(&s_offline_banner, false, NULL);
+            lv_label_set_text(s_lbl_fsm, fsm);
+            lv_obj_set_hidden(s_lbl_fsm, false);
+        }
+    }
+
+    if (silent_changed &&
+        s_home_actions.btn_primary != NULL &&
+        s_home_actions.lbl_primary != NULL) {
         if (state->silent_mode) {
             lv_label_set_text(s_home_actions.lbl_primary, "SILENCIO");
             yby_ui_apply_button_variant(s_home_actions.btn_primary,
@@ -171,6 +204,9 @@ void yby_ui_hud_apply_state(const yby_ui_hud_state_t *state)
                                         YBY_BTN_SECONDARY);
         }
     }
+
+    s_last_hud = *state;
+    s_hud_initialized = true;
 }
 
 /* Screen 1: Boot Screen (Component 8: YBY Boot Screen) */
