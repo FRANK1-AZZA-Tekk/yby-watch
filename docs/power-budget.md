@@ -30,11 +30,11 @@
 
 | Modo YBY Watch | Estado dos Subsistemas | Referência Hardware (LilyGO / Estimativa) | Meta MVP v0.1 |
 |---|---|---|---|
-| `AWAKE` | CPU ativa, Display ST7789V3 ligado (PWM 60%), Touch ativo, IMU ativa, BLE advertising | ~70–120 mA (estimativa típica ESP32-S3 + IPS) | `<= 100 mA` média |
+| `AWAKE` | CPU ativa, Display ST7789V3 ligado (PWM 65%, `YBY_DEFAULT_BRIGHTNESS_PCT`), Touch ativo, IMU ativa, BLE advertising | ~70–120 mA (estimativa típica ESP32-S3 + IPS) | `<= 100 mA` média |
 | `LINKED` | Tela ligada + conexão BLE ativa (Xiaomi 12) | ~75–130 mA (estimativa) | `<= 110 mA` média |
 | `OFFLINE` | Tela ligada temporariamente + gravação NVS, sem rádio TX contínuo | ~65–110 mA (estimativa) | `<= 100 mA` média |
-| `BODY` | Tela apagada (`ALDO2=OFF`), IMU BMA423 monitorando gesto, BLE advertising lento | ~2,4–8 mA (ref. LilyGO light sleep c/ touch: `2,38 mA`) | `<= 5 mA` média |
-| `SLEEP` (Light Sleep) | ESP32-S3 Light Sleep, display/BL off, wake por IMU (`GPIO14`) + PWR (`GPIO21`) | ~2,38 mA (ref. LilyGO) | `<= 3 mA` média |
+| `BODY` | Tela apagada (`DISPOFF` + `SLPIN` + `ALDO2=OFF`), touch LVGL pausado, DRV2605/`BLDO2` em standby, IMU BMA423 monitorando gesto, BLE advertising ativo | ~2,4–8 mA (ref. LilyGO light sleep c/ touch: `2,38 mA`) | `<= 5 mA` média |
+| `SLEEP` (Light Sleep) | ESP32-S3 Light Sleep, display/BL/haptic off, BLE pausado, wake por PWR (`GPIO21`, e `GPIO14` quando blob BMA423 estiver presente) | ~2,38 mA (ref. LilyGO) | `<= 3 mA` média |
 | `SLEEP` (Deep Sleep) | ESP32-S3 Deep Sleep, `ALDO2/3/4/BLDO1/2/DC3 = OFF`, wake por PWR/timer | `460–530 uA` (ref. LilyGO) | `<= 600 uA` |
 | Power OFF | Apenas domínio backup RTC (`VBACKUP`) | `50 uA` (ref. LilyGO) | `<= 60 uA` |
 
@@ -121,12 +121,24 @@ Metas:
 ## 7. Política de Light Sleep e Deep Sleep
 
 1. **Inatividade curta (`AWAKE`/`LINKED`/`OFFLINE` -> `BODY`):**
-   - Após `YBY_SCREEN_TIMEOUT_MS` (padrão `15 s`) sem toque nem notificação ativa, o sistema reduz brilho para 0, envia `DISPOFF`/`SLPIN` ao ST7789V3, desliga `ALDO2` (backlight) e entra em `BODY`.
+   - Após `YBY_SCREEN_TIMEOUT_MS` (padrão `15 s`) sem toque (incluindo toques gerais na tela) nem notificação/confirmação ativa, o sistema para o PWM LEDC preservando o brilho alvo (`65%`), envia `DISPOFF (0x28)` + `SLPIN (0x10)` ao ST7789V3, desliga `ALDO2` (backlight), pausa o polling de toque LVGL (`yby_ui_set_active(false)`), coloca o DRV2605/`BLDO2` em standby e entra em `BODY`.
    - O FT6336U **não** recebe comando I2C de sleep (pois não possui pino RESET conectado).
 2. **Inatividade prolongada ou sono (`BODY` -> `SLEEP`):**
-   - Após `YBY_SLEEP_TIMEOUT_MS` (padrão `10 min`) sem movimento detectado pelo BMA423 (ou evento de sono), `yby_power` entra em Light Sleep (ou Deep Sleep se configurado), mantendo wake por `BMA423 INT1` (GPIO14) e `AXP2101 PMU_INT` (GPIO21 / botão PWR).
-   - Antes de Deep Sleep: salva a fila offline em NVS (`yby_offline_flush_nvs`), desliga `ALDO2`, `ALDO3`, `ALDO4`, `BLDO1`, `BLDO2`, `DC3`, isola pinos SPI/I2C/LoRa/GNSS em estado seguro para evitar fuga de ~600 uA e configura fontes de wake.
+   - Após `YBY_SLEEP_TIMEOUT_MS` (padrão `10 min`) considerando `max(ultima_atividade_UI, ultimo_movimento_IMU)` (ou evento de sono), `yby_shell` salva a fila offline em NVS se suja (`yby_offline_flush_nvs`), ajusta o polling do IMU para `12.5 Hz`, pausa BLE quando elegível e aciona `yby_power_enter_light_sleep()`.
+   - Wake garantido por `AXP2101 PMU_INT` (`GPIO21` / botão PWR). O wake via `BMA423 INT1` (`GPIO14`) só é habilitado em `EXT1` quando o recurso de detecção de movimento em hardware (blob de configuração Bosch) estiver carregado, evitando loops de wake por `DRDY`.
+   - Antes de Deep Sleep: salva a fila offline em NVS (`yby_offline_flush_nvs`), encerra advertising BLE, desliga `ALDO2`, `ALDO3`, `ALDO4`, `BLDO1`, `BLDO2`, `DC3`, isola pinos RTC/SPI/I2C/LoRa/GNSS com `rtc_gpio_isolate()` para evitar fuga de corrente e configura fontes de wake.
 3. **Bloqueio de Deep Sleep em Safe Mode (PMU):**
    - Se o PMU AXP2101 falhar na inicialização (`PMU_AXP2101 != OK`), `yby_safe_mode` ativa `yby_power_set_deep_sleep_blocked(true)`. Qualquer tentativa de entrar em deep sleep é recusada com `[YBY_ERROR] component=pmu code=DEEP_SLEEP_BLOCKED detail=safe_mode`, evitando corte de trilhos sem garantia de retorno.
 4. **Registro de consumo e tempo de tela por modo:**
-   - O componente `yby_power` contabiliza o tempo acumulado (`ms`) em cada modo (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`) e `yby_shell` emite `[YBY_METRIC] name=session_time_ms` e `[YBY_METRIC] name=screen_active_ms` ao retornar para `BODY`/`SLEEP`, permitindo correlacionar tempo real de tela ativa com a corrente medida em bancada.
+   - O componente `yby_power` contabiliza o tempo acumulado (`ms`) e `estimated_uwh` com acumulador de resto (sem truncamento inteiro em deltas curtos) a partir da tabela de referência pré-calibração (`s_mode_ref_mw[]`, a ser calibrada após medição real). `yby_shell` emite `[YBY_METRIC] name=session_time_ms` e `[YBY_METRIC] name=screen_active_ms` ao retornar para `BODY`/`SLEEP`, permitindo correlacionar tempo real de tela ativa com a corrente medida em bancada.
+
+---
+
+## 8. Protocolo de Otimização Pós-Baseline (Proibido Antes da Medição Real)
+
+Os ajustes abaixo **não** são aplicados antes do preenchimento da tabela da Seção 2 com medições reais em bancada (Regra #16):
+
+1. **Intervalo de advertising BLE (`adv_itvl_min`/`adv_itvl_max`):** calibrar após medir corrente real de `BODY` em PPK2, balanceando autonomia vs latência de reconexão no Xiaomi 12.
+2. **Parâmetros de conexão BLE (`conn_params` + `slave_latency`):** negociar após medir `LINKED` estável com o host Android, garantindo entrega confiável de notificações e confirmações MCP.
+3. **ESP-IDF Power Management (`esp_pm` / `CONFIG_PM_ENABLE` / `light_sleep_enable`):** avaliar somente depois de medir `BODY` e `AWAKE` em bancada, verificando impacto na estabilidade do NimBLE, SPI DMA do ST7789 e TWDT (`5 s`).
+4. **Brilho adaptativo (`YBY_DEFAULT_BRIGHTNESS_PCT = 65%`):** ajustar somente após medir o delta real de corrente entre `40%`, `65%` e `80%` no painel IPS físico.
