@@ -81,7 +81,7 @@ python3 test/scripts/parse_boot_diag.py boot.log
   - Ou inspecionar visualmente a HUD logo após o boot / via sequência de diagnóstico do botão PWR.
 - **Resultado esperado:**
   - Serial imprime `[YBY_TEST] NAME=display STATUS=PASS DETAIL=...`.
-  - HUD visível com fundo preto, texto branco/ciano/verde nítido, hora `HH:MM`, bateria, status BLE, status FSM e botões `Status` e `Silenciar` (>= 44 px) sem artefatos ou inversão de cores.
+  - HUD visível com fundo preto puro, tipografia monocromática branca/cinza nítida (acento vermelho reservado apenas a alertas críticos), hora `HH:MM` em dot-matrix, bateria, status BLE, status FSM e botões `Status` e `Silenciar` (>= 44 px) sem artefatos ou inversão de cores.
   - Backlight varia suavemente sem cintilação visível.
 - **Como registrar o resultado:** anotar `[PASS/FAIL]`, colar linha `[YBY_TEST] NAME=display ...` e registrar observação visual de brilho/orientação.
 - **Critério de falha:** tela preta/branca, cores invertidas, imagem deslocada/rotacionada incorretamente ou `STATUS=FAIL`.
@@ -174,29 +174,31 @@ python3 test/scripts/parse_boot_diag.py boot.log
 
 ---
 
-## Teste 8 — BLE NimBLE (Endurecido: SC + Bonding + RPA + Pareamento Físico)
+## Teste 8 — BLE NimBLE (Endurecido: SC + MITM + Bonding + RPA Estrito + Pareamento Físico)
 
-- **Objetivo:** validar advertising como `YBY-Watch` com Privacy/RPA, bloqueio de pareamento sem ação física, janela de pareamento por 2 cliques no botão PWR (`60 s`) com LE Secure Connections e bonding persistente em NVS, leitura/escrita protegida das 6 características GATT, confirmação MCP explícita, timeout/desconexão com retorno a `BODY` e reconexão automática.
+- **Objetivo:** validar advertising com Privacy/RPA estrito (sem fallback silencioso para MAC estático), bloqueio de pareamento sem ação física, timeout curto (`10 s`) para conexões não autenticadas, janela de pareamento por 2 cliques no botão PWR (`60 s`) com LE Secure Connections + MITM e bonding persistente em NVS, proteção `_ENC | _AUTHEN` nas 6 características GATT, validação de Time Sync, confirmação MCP fail-safe, drenagem offline pós-subscrição CCCD e reconexão automática.
 - **Pré-condições:** firmware rodando, Xiaomi 12 com nRF Connect (ou cliente YBY) próximo (< 2 m).
 - **Comando:**
-  1. **Sem** acionar o botão PWR, tente parear um smartphone ainda não pareado e confirme que o pareamento é bloqueado (`[YBY_ERROR] component=ble code=PAIRING_LOCKED`).
-  2. Acione **2 cliques curtos no botão físico PWR** (`<= 1,2 s`) para abrir a janela de pareamento por `60 s` (observe a passkey de 6 dígitos na HUD e no log serial).
-  3. Localize `YBY-Watch` no Xiaomi 12, conecte e conclua o pareamento **LE Secure Connections** inserindo a passkey exibida.
-  4. Leia a característica **Telemetria** (`79627901-...`).
-  5. Escreva `YBY|Teste BLE OK` em **Notificação** (`79627902-...`).
-  6. Escreva `42:Permitir acao teste?` em **Confirmação MCP** (`79627903-...`) e observe que **nenhuma resposta é enviada até toque explícito em `Sim` ou `Nao`**.
-  7. Escreva `test ble` em **Comando de Teste** (`79627905-...`).
-  8. Desconecte no Xiaomi 12, aguarde 5 s e reconecte **sem abrir novamente a janela de pareamento** (validando bonding persistente + resolução RPA).
+  1. **Teste negativo (slot sem autenticação):** conecte com um smartphone não pareado **sem** abrir a janela física e não autentique -> confirme que a FSM **não** entra em `LINKED`, leituras/escritas GATT retornam `INSUFFICIENT_AUTHEN`, tentativas de pareamento registram `PAIRING_LOCKED`, e a conexão é encerrada em `<= 10 s` (`UNAUTH_CONN_TIMEOUT`).
+  2. Acione **2 cliques curtos no botão físico PWR** (`<= 1,2 s`) para abrir a janela de pareamento por `60 s` (a tela permanece acesa durante a janela de 60 s sem apagar aos 15 s; a passkey de 6 dígitos aparece **apenas na tela do relógio** e sai como `passkey=REDACTED` no log serial).
+  3. **Teste negativo (higiene de passkey):** erre propositalmente a passkey 1 vez e confirme que a tentativa seguinte gera um **novo PIN** diferente (3 falhas consecutivas travam automaticamente a janela com `PAIRING_RETRY_LIMIT`).
+  4. Localize `YBY-Watch` no Xiaomi 12, conecte e conclua o pareamento **LE Secure Connections + MITM** inserindo a passkey exibida na tela.
+  5. Leia a característica **Telemetria** (`79627901-...`).
+  6. Escreva `YBY|Teste BLE OK` em **Notificação** (`79627902-...`).
+  7. **Teste negativo (Time Sync inválido):** escreva `2026-02-30 25:99:99` em **Sincronização de Hora** (`79627904-...`) e confirme rejeição ATT (`TIMESYNC_INVALID`); em seguida envie uma data válida (`2026-11-30 22:00:00`).
+  8. Escreva `42:Permitir acao teste?` (ou `42:EXEC|NODE|dry-run`) em **Confirmação MCP** (`79627903-...`) e observe que **nenhuma resposta é enviada até toque explícito em `CONFIRMAR` ou `CANCELAR`**; valide também que **timeout de 30 s** ou **desconexão BLE** auto-rejeita (`REJECTED:42`) e **nunca** enfileira `APPROVED` offline.
+  9. Escreva `test ble` em **Comando de Teste** (`79627905-...`).
+  10. Desconecte no Xiaomi 12, aguarde 5 s e reconecte **sem abrir novamente a janela de pareamento** (validando bonding persistente + resolução RPA + advertising sem expor nome em texto claro quando já pareado).
 - **Resultado esperado:**
-  - Logs estruturados `[BLE_EVENT]`, `[YBY_EVENT] type=ble ...` e `[YBY_METRIC] name=ble_connected ...`.
-  - Pareamento aceito somente com janela física aberta; bond preservado após desconexão/reboot.
+  - Logs estruturados `[BLE_EVENT]`, `[YBY_EVENT] type=ble ...` e `[YBY_METRIC] name=ble_connected ...` (com `passkey=REDACTED` e `TYPE=ENC_CHANGE ... auth=1 key=16`).
+  - Pareamento aceito somente com janela física aberta; bond preservado após desconexão/reboot; conexões sem autenticação encerradas em `<= 10 s`.
   - Notificação exibida na HUD com botão `OK`.
-  - Confirmação MCP responde `APPROVED:42` ou `REJECTED:42` somente após toque físico do usuário.
-  - Serial imprime `[YBY_TEST] NAME=ble STATUS=PASS DETAIL=...` reportando `sc=1 bond=1 rpa=1`.
+  - Confirmação MCP responde `APPROVED:42` somente após toque físico explícito com link autenticado ativo, e responde `REJECTED:42` em recusa, timeout (`30 s`) ou preempção.
+  - Serial imprime `[YBY_TEST] NAME=ble STATUS=PASS DETAIL=...` reportando `sc=1 enc=1 auth=1 bond=1 rpa=1`.
   - Advertising reinicia automaticamente após desconexão e permite reconexão automática de peer pareado sem reiniciar o relógio.
-- **Como registrar o resultado:** anotar RSSI aproximado, confirmação de bloqueio sem janela física, sucesso do pareamento SC/passkey, reconexão com bond, comportamento MCP e linha `[YBY_TEST] NAME=ble ...`.
-- **Critério de falha:** dispositivo não aparece no scan, aceita pareamento de peer desconhecido com janela fechada, falha ao descobrir serviço/características, resposta MCP automática sem toque, perda de bond após reboot ou falha de reconexão.
-- **Ação de correção:** verificar `sdkconfig.defaults` (NimBLE SC/NVS persist/RPA ativos, Wi-Fi desabilitado), limpar bond antigo no Android caso a flash tenha sido apagada (`erase-flash`) e inspecionar `[BLE_EVENT]`/`[YBY_ERROR]` em `components/yby_shell/src/yby_ble.c`.
+- **Como registrar o resultado:** anotar RSSI aproximado, confirmação dos testes negativos (`PAIRING_LOCKED`, `UNAUTH_CONN_TIMEOUT`, novo PIN, `TIMESYNC_INVALID`), sucesso do pareamento SC+MITM/passkey, reconexão com bond, comportamento MCP e linha `[YBY_TEST] NAME=ble ...`.
+- **Critério de falha:** dispositivo anuncia com MAC estático sem RPA, entra em `LINKED` antes de `ENC_CHANGE` autenticado, aceita pareamento de peer desconhecido com janela fechada, vaza passkey no log serial, permite leitura/escrita GATT sem MITM, aprova MCP sem toque ou enfileira `APPROVED` offline, aceita data/hora inválida, perde bond após reboot ou falha na reconexão.
+- **Ação de correção:** verificar `sdkconfig.defaults` (NimBLE SC_ONLY/NVS persist/RPA/MAX_CCCDS=16/MTU=256 ativos, Wi-Fi desabilitado), limpar bond antigo no Android caso a flash tenha sido apagada (`erase-flash`) e inspecionar `[BLE_EVENT]`/`[YBY_ERROR]` em `components/yby_shell/src/yby_ble.c`.
 
 ---
 
@@ -208,7 +210,7 @@ python3 test/scripts/parse_boot_diag.py boot.log
   1. Com BLE desconectado, toque 3 vezes em **Status** para gerar eventos locais na fila offline.
   2. Verifique incremento do contador `Q:N` na HUD e execute `test offline_queue` (via botão PWR ou após reconectar).
   3. Pressione **RST** ainda desconectado e verifique que `Q:N` permanece preservado após o reboot.
-  4. Reconecte o Xiaomi 12 (habilite Notify na característica Telemetria / Drenagem `79627906-...`) ou escreva `drain` na característica de drenagem (`79627906-...`).
+  4. Reconecte o Xiaomi 12 e habilite **Notify (CCCD)** na característica de **Drenagem Offline** (`79627906-...`) — a drenagem automática dispara somente após link autenticado + subscrição CCCD (evitando descarte de eventos sem receptor), entregando JSON escapado. Opcionalmente escreva `drain` na característica (`79627906-...`) para acionar drenagem manual.
 - **Resultado esperado:**
   - Eventos sobrevivem ao reboot na partição NVS `offline`.
   - Ao reconectar ou acionar drenagem, todos os eventos são entregues em ordem e o contador volta para `Q:0`.
