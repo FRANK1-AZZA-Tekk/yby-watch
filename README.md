@@ -4,6 +4,8 @@ Firmware ESP-IDF modular, seguro, eficiente e testável para o **LilyGO T-Watch 
 
 Este repositório contém exclusivamente o firmware do relógio. O cérebro do ecossistema YBY (memória, agentes, LLM, roteador de IA e ferramentas MCP) permanece em repositório separado (`yby-core`).
 
+> **Estado atual (Fase P0.1):** firmware compilado e estabilizado para **validação física inicial em bancada**. Nenhum periférico é considerado validado em hardware real até captura de log físico e preenchimento de [`docs/bench-tests.md`](docs/bench-tests.md).
+
 ---
 
 ## Visão do YBY Watch
@@ -18,30 +20,31 @@ O **YBY Watch** é um nó corporal leve, confiável e **offline-first**:
 - Persiste eventos localmente em fila offline quando sem conexão e sincroniza ao reconectar.
 - Retorna automaticamente ao modo corpo (`BODY`) e modos de baixo consumo (`SLEEP`).
 
-O relógio **não** compete com o PC, **não** executa ASR/LLM/TTS, **não** mantém microfone ou Wi-Fi permanentemente ativos e **mantém o LoRa SX1262 desligado por software no MVP**.
+O relógio **não** compete com o PC, **não** executa ASR/LLM/TTS, **não** mantém microfone ou Wi-Fi permanentemente ativos e **mantém LoRa SX1262 e GNSS desligados por software no MVP**.
 
 ---
 
 ## Escopo do MVP (`YBY Watch Core v0.1`)
 
-1. Boot determinístico e diagnóstico completo de hardware (reportando `OK`, `FAIL`, `UNAVAILABLE` ou `DISABLED_BY_POLICY`).
-2. Display IPS ST7789V3 (240x240) com **LVGL 9** e HUD básica:
+1. Boot determinístico com diagnóstico de PSRAM (`[PSRAM_DIAG]`) e diagnóstico completo dos 10 periféricos (`[BOOT_DIAG]`: `OK`, `FAIL`, `UNAVAILABLE`, `DISABLED_BY_POLICY`).
+2. Display IPS ST7789V3 (240x240) com **LVGL 9** e HUD básica de alto contraste:
    - Hora (RTC PCF8563)
    - Bateria (PMU AXP2101)
    - Status BLE
    - Status do sistema (estado da FSM)
    - Botão **Status** (alvo >= 44 px)
    - Botão **Silenciar** (alvo >= 44 px)
-3. Touch capacitivo FT6336U em barramento I2C dedicado.
+3. Touch capacitivo FT6336U em barramento I2C dedicado (sem sleep irreversível).
 4. PMU AXP2101 com leitura de bateria, limite seguro de carga (`<= 125 mA`) e desligamento explícito de LoRa (`ALDO4`) e GNSS (`BLDO1` + `DC3`).
-5. IMU BMA423 com gesto de levantar pulso, virar pulso, duplo toque, detecção de inatividade/sono e debounce configurável.
+5. IMU BMA423 com gesto de levantar pulso, virar pulso, duplo toque, detecção de inatividade/sono e limiares configuráveis em `main/yby_config.h`.
 6. Vibração háptica via DRV2605.
 7. Relógio de tempo real PCF8563.
-8. Canal **BLE-first** (NimBLE GATT) para pareamento com Xiaomi 12, notificações, confirmações e telemetria básica.
-9. Fila offline persistente em NVS com limite explícito e contador de descartes (sem perda silenciosa).
-10. Modos operacionais da máquina de estados (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`).
+8. Canal **BLE-first** (`YBY-Watch`, NimBLE GATT) com características de telemetria, notificação, comando de teste, confirmação MCP, sincronização de hora e drenagem de fila offline.
+9. Modo de diagnóstico serial seguro (`[YBY_TEST]`) controlável por BLE ou sequência do botão físico PWR.
+10. Fila offline persistente em NVS com limite explícito e contador de descartes (sem perda silenciosa).
+11. Modos operacionais da máquina de estados (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`).
 
-Fora do MVP v0.1: LoRa ativo, GNSS ativo, Wi-Fi permanente, gravação contínua de microfone, ASR, LLM, TTS e menus profundos.
+Fora do MVP v0.1: LoRa ativo, GNSS ativo, Wi-Fi permanente, gravação contínua de microfone, YBY VOICE, wake word, ASR, LLM, TTS e menus profundos.
 
 ---
 
@@ -50,19 +53,19 @@ Fora do MVP v0.1: LoRa ativo, GNSS ativo, Wi-Fi permanente, gravação contínua
 | Item | Especificação |
 |---|---|
 | Placa | LilyGO T-Watch S3 Plus LoRa |
-| Variante de rádio | Semtech SX1262 (sub-GHz, 433–923 MHz) — **desligado no MVP** |
+| Variante de rádio | Semtech SX1262 (sub-GHz, 433–923 MHz) — **desligado por política no MVP** |
 | MCU | Espressif ESP32-S3 dual-core LX7 até 240 MHz |
-| Memória | Flash 16 MB QSPI, PSRAM 8 MB (validar modo QSPI/OPI em bancada) |
+| Memória | Flash 16 MB QSPI, PSRAM 8 MB (padrão QSPI; validar QSPI vs OCT no boot real) |
 | Display | IPS 1,3", ST7789V3, 240 x 240, SPI |
 | Touch | Capacitivo FT6336U (barramento I2C dedicado, sem pino RESET) |
 | PMU | X-Powers AXP2101 |
 | IMU | Bosch BMA423 |
 | RTC | NXP PCF8563 |
 | Háptico | TI DRV2605 (ERM) |
-| Áudio | MAX98357A (I2S Class D) + Microfone PDM SPM1423HM4H-B |
-| GNSS | u-blox MIA-M10Q ou LS550G — **desligado no MVP** |
+| Áudio | MAX98357A (I2S Class D, standby) + Microfone PDM SPM1423HM4H-B (**desligado no MVP**) |
+| GNSS | u-blox MIA-M10Q ou LS550G — **desligado por política no MVP** |
 
-Consulte [`docs/hardware-map.md`](docs/hardware-map.md) para o mapa oficial de pinos, endereços I2C, trilhos de energia e alertas críticos.
+Consulte [`docs/hardware-map.md`](docs/hardware-map.md) para o mapa oficial de pinos, endereços I2C, trilhos de energia, alertas críticos e guia PSRAM QSPI vs OCT.
 
 ---
 
@@ -70,12 +73,13 @@ Consulte [`docs/hardware-map.md`](docs/hardware-map.md) para o mapa oficial de p
 
 Pré-requisitos:
 
-- **ESP-IDF v5.3+** (testado com v5.4.1) com target `esp32s3`.
-- Acesso ao ESP Component Registry na primeira configuração para baixar `lvgl/lvgl` (9.x) e `espressif/esp_lvgl_port`.
+- **ESP-IDF v5.4.1** com target `esp32s3` instalado.
+- Python 3.10+ (para scripts de validação em `test/scripts/`).
+- Acesso ao ESP Component Registry na primeira compilação para baixar `lvgl/lvgl` (`^9.2.0`) e `espressif/esp_lvgl_port` (`^2.4.0`).
 
 ```bash
-# 1. Carregar ambiente ESP-IDF
-. $IDF_PATH/export.sh
+# 1. Carregar ambiente ESP-IDF (Linux / macOS)
+. "$IDF_PATH/export.sh"
 
 # 2. Definir alvo ESP32-S3
 idf.py set-target esp32s3
@@ -84,38 +88,170 @@ idf.py set-target esp32s3
 idf.py build
 ```
 
----
+No Windows (ESP-IDF PowerShell / Command Prompt):
 
-## Como Gravar (Flash)
+```powershell
+# 1. Abrir "ESP-IDF 5.4 PowerShell" ou executar export.ps1
+& "$env:IDF_PATH\export.ps1"
 
-Conecte o T-Watch S3 Plus via cabo USB-C de dados e identifique a porta serial (ex.: `/dev/ttyACM0` no Linux):
-
-```bash
-idf.py -p /dev/ttyACM0 flash monitor
+# 2. Definir alvo e compilar
+idf.py set-target esp32s3
+idf.py build
 ```
 
-### Entrada Manual em Download Mode
+---
 
-Se o USB-CDC não responder (por exemplo, após deep sleep ou firmware travado), use a sequência oficial da LilyGO:
+## Preparação Completa para Flash e Primeiro Boot (8 Passos)
 
-1. Conecte o cabo USB-C.
-2. Segure o botão **BOOT** (GPIO0) na lateral da carcaça.
+> **Importante:** nunca presuma que a porta serial é `/dev/ttyACM0`. Identifique sempre a porta correta antes de gravar.
+
+### Passo 1 — Conectar o T-Watch S3 Plus via USB-C
+
+Use um **cabo USB-C de dados** (evite cabos somente de carga) diretamente em uma porta USB do computador.
+
+### Passo 2 — Identificar a porta serial correta
+
+Desconecte o cabo, liste as portas, conecte o relógio e liste novamente para confirmar a nova porta atribuída ao dispositivo Espressif USB JTAG/serial debug unit (`VID: 0x303A`, `PID: 0x1001`):
+
+**Linux:**
+
+```bash
+ls -l /dev/serial/by-id/
+# ou listar dispositivos ACM/USB:
+ls -l /dev/ttyACM* /dev/ttyUSB* 2>/dev/null
+# verificar kernel log da porta recem-conectada:
+dmesg | tail -n 20
+```
+
+Se houver erro de permissão no Linux, garanta que seu usuário pertence ao grupo `dialout` (Ubuntu/Debian) ou `uucp` (Arch):
+
+```bash
+sudo usermod -aG dialout "$USER"
+# faça logout/login apos adicionar o grupo
+```
+
+**macOS:**
+
+```bash
+ls /dev/cu.usbmodem* /dev/cu.usbserial* 2>/dev/null
+# detalhe com identificador USB:
+ioreg -p IOUSB -l -w 0 | grep -i -E "Espressif|USB JTAG|IOCalloutDevice"
+```
+
+Use sempre o caminho `/dev/cu.usbmodem...` (e não `/dev/tty.*`).
+
+**Windows (PowerShell):**
+
+```powershell
+# Listar portas COM e descricoes:
+Get-CimInstance Win32_SerialPort | Select-Object DeviceID, Description, PNPDeviceID
+# Alternativa com pyserial (ja incluso no ambiente ESP-IDF):
+python -m serial.tools.list_ports -v
+```
+
+Identifique a porta `COMx` associada a `USB JTAG/serial debug unit` ou `VID:PID=303A:1001`.
+
+### Passo 3 — Entrar em Download Mode (se necessário)
+
+Se a porta serial não aparecer ou o `esptool` falhar ao sincronizar (comum após deep sleep ou firmware travado):
+
+1. Mantenha o cabo USB-C conectado.
+2. Segure o botão **BOOT** (`GPIO0`) na lateral da carcaça.
 3. Com **BOOT** pressionado, pressione e solte o botão **RST**.
 4. Solte o botão **BOOT**.
-5. Execute `idf.py -p /dev/ttyACM0 flash`.
-6. Pressione **RST** ao final da gravação para iniciar o firmware.
+5. Repita o Passo 2 para confirmar a porta `PORTA` (a numeração pode mudar em Download Mode).
+
+### Passo 4 — Executar Flash
+
+Substitua `<PORTA>` pela porta identificada no Passo 2:
+
+**Linux / macOS:**
+
+```bash
+idf.py -p <PORTA> flash
+```
+
+**Windows (PowerShell):**
+
+```powershell
+idf.py -p COMx flash
+```
+
+Se você entrou manualmente em Download Mode (Passo 3), pressione o botão **RST** ao término da gravação para iniciar o firmware.
+
+### Passo 5 — Executar Monitor Serial
+
+**Linux / macOS:**
+
+```bash
+idf.py -p <PORTA> monitor
+```
+
+**Windows (PowerShell):**
+
+```powershell
+idf.py -p COMx monitor
+```
+
+Para encerrar o monitor serial, pressione `Ctrl+]`.
+
+### Passo 6 — Capturar Log Completo de Boot
+
+Capture desde o reset até a estabilização no estado `AWAKE`/`BODY` (aguarde ~10 segundos após o boot).
+
+**Linux / macOS:**
+
+```bash
+idf.py -p <PORTA> monitor | tee boot.log
+```
+
+**Windows (PowerShell):**
+
+```powershell
+idf.py -p COMx monitor | Tee-Object -FilePath boot.log
+```
+
+Alternativa multiplataforma gravando diretamente com `idf.py` ou `pyserial`:
+
+```bash
+# No monitor interativo do ESP-IDF, pressione Ctrl+T seguido de Ctrl+L para ligar/desligar gravacao em arquivo de log.
+```
+
+### Passo 7 — Rodar o Parser de Diagnóstico de Boot
+
+Execute o validador sobre o arquivo capturado:
+
+```bash
+python3 test/scripts/parse_boot_diag.py boot.log
+```
+
+O script valida os 10 periféricos de `[BOOT_DIAG]`, bloqueia `FAIL` nos periféricos obrigatórios, exige `DISABLED_BY_POLICY` em `LORA_SX1262`, `GNSS_M10Q` e `MIC_PDM`, imprime um resumo legível no terminal e salva o relatório estruturado em `test/results/boot-diag.json`.
+
+No Windows (caso `python3` não esteja no `PATH`, use `python`):
+
+```powershell
+python test/scripts/parse_boot_diag.py boot.log
+```
+
+### Passo 8 — Registrar o Resultado em `docs/bench-tests.md`
+
+1. Verifique também a linha `[PSRAM_DIAG]` no `boot.log` (ver seção de PSRAM em [`docs/hardware-map.md`](docs/hardware-map.md)).
+2. Registre data, SHA do commit (`git rev-parse --short HEAD`), status de cada teste e evidências reais no checklist executável em [`docs/bench-tests.md`](docs/bench-tests.md).
+3. Registre medições reais de corrente na tabela de [`docs/power-budget.md`](docs/power-budget.md).
 
 ---
 
 ## Como Testar
 
-- **Testes de bancada no hardware real:** siga os procedimentos passo a passo em [`docs/bench-tests.md`](docs/bench-tests.md).
-- **Orçamento de energia e medições:** registre as medições reais em [`docs/power-budget.md`](docs/power-budget.md) antes de qualquer otimização.
-- **Inspeção automatizada de log de boot:**
+- **Testes unitários Python (scripts de bancada):**
 
 ```bash
-python3 test/scripts/parse_boot_diag.py < boot.log
+python3 -m unittest discover -s test/scripts -v
 ```
+
+- **Checklist de validação física (11 testes obrigatórios):** [`docs/bench-tests.md`](docs/bench-tests.md)
+- **Calibração de gestos BMA423:** [`docs/gesture-calibration.md`](docs/gesture-calibration.md)
+- **Orçamento e medição real de energia:** [`docs/power-budget.md`](docs/power-budget.md)
 
 ---
 
@@ -123,27 +259,34 @@ python3 test/scripts/parse_boot_diag.py < boot.log
 
 ```text
 yby-watch/
+├─ .github/workflows/
+│  └─ build.yml               # CI ESP-IDF v5.4.1 (esp32s3) + testes Python + artifact
 ├─ main/
 │  ├─ CMakeLists.txt
 │  ├─ idf_component.yml
 │  ├─ yby_main.c
-│  ├─ yby_config.h
-│  └─ yby_boot.c
+│  ├─ yby_config.h            # Políticas MVP, timeouts e limiares configuráveis de gestos
+│  └─ yby_boot.c              # Sequência de boot, [PSRAM_DIAG] e [BOOT_DIAG]
 ├─ components/
-│  ├─ yby_hal/       # Único acesso a GPIO, I2C, SPI, UART, I2S + diagnósticos
-│  ├─ yby_power/     # Política de energia AXP2101, sleep, wake e consumo
-│  ├─ yby_sense/     # Gestos BMA423 com debounce (sem acordar microfone)
-│  ├─ yby_ui/        # LVGL 9, HUD simples, notificações e confirmações
-│  ├─ yby_shell/     # FSM (BODY/AWAKE/LINKED/OFFLINE/SLEEP), filas e BLE-first
-│  └─ yby_offline/   # Fila offline persistente em NVS, alarmes e sync BLE
+│  ├─ yby_hal/                # Único acesso a GPIO, I2C, SPI, UART, I2S + diagnósticos
+│  ├─ yby_power/              # Política AXP2101, sleep, wake e telemetria de energia
+│  ├─ yby_sense/              # Gestos BMA423 com debounce configurável (sem microfone)
+│  ├─ yby_ui/                 # LVGL 9, HUD minimalista, notificações e confirmação MCP
+│  ├─ yby_shell/              # FSM, BLE-first (6 características) e modo diagnóstico serial
+│  └─ yby_offline/            # Fila offline persistente em NVS, alarmes e sync BLE
 ├─ docs/
-│  ├─ hardware-map.md
-│  ├─ bench-tests.md
-│  ├─ power-budget.md
-│  └─ roadmap.md
+│  ├─ hardware-map.md         # Pinos, barramentos, AXP2101, alertas e guia PSRAM QSPI/OCT
+│  ├─ bench-tests.md          # Checklist executável de validação física (11 testes)
+│  ├─ gesture-calibration.md  # Procedimento de calibração de gestos BMA423
+│  ├─ power-budget.md         # Tabela de medições reais e guia USB/PPK2/multímetro
+│  ├─ release-notes.md        # Notas de release watch-v0.1.0-alpha e rollback
+│  └─ roadmap.md              # Roadmap P0–P5
 ├─ test/
-│  ├─ hardware/      # Casos de teste Unity/ESP-IDF para hardware e componentes
-│  └─ scripts/       # Utilitários de bancada (parser de diagnóstico serial)
+│  ├─ hardware/               # Casos Unity ESP-IDF para alvo físico
+│  ├─ scripts/                # Parser de diagnóstico de boot + testes unitários Python
+│  └─ results/                # Saída local boot-diag.json (ignorada pelo git)
+├─ CHANGELOG.md
+├─ partitions.csv
 ├─ sdkconfig.defaults
 ├─ CMakeLists.txt
 ├─ README.md
@@ -154,7 +297,10 @@ yby-watch/
 
 ## Documentação
 
-- [Mapa de Hardware e Pinos](docs/hardware-map.md)
-- [Roteiro de Testes de Bancada](docs/bench-tests.md)
-- [Orçamento de Energia e Política de Rádios](docs/power-budget.md)
+- [Mapa de Hardware, Pinos e PSRAM](docs/hardware-map.md)
+- [Checklist de Testes de Bancada](docs/bench-tests.md)
+- [Calibração de Gestos BMA423](docs/gesture-calibration.md)
+- [Orçamento e Medição de Energia](docs/power-budget.md)
+- [Notas de Release (`watch-v0.1.0-alpha`)](docs/release-notes.md)
+- [Changelog](CHANGELOG.md)
 - [Roadmap P0–P5](docs/roadmap.md)
