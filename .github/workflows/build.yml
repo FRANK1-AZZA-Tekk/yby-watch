@@ -1,0 +1,86 @@
+name: YBY Watch Core CI
+
+on:
+  push:
+    branches:
+      - main
+      - "cursor/**"
+    tags:
+      - "watch-v*"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    name: Python Diagnostic Parser Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run boot diagnostic parser unit tests
+        run: python3 -m unittest discover -s test/scripts -v
+
+      - name: Verify HAL GPIO isolation
+        run: |
+          if grep -rnE '\bgpio_(config|set_level|get_level|set_direction|install_isr_service|isr_handler_add)\b' main/ components/yby_power/ components/yby_sense/ components/yby_shell/ components/yby_offline/; then
+            echo "ERROR: Direct gpio_* call found outside components/yby_hal/"
+            exit 1
+          fi
+          echo "OK: Zero direct gpio_* calls outside components/yby_hal/"
+
+  build-esp32s3:
+    name: Build Firmware (ESP32-S3 / ESP-IDF v5.4.1)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache ESP-IDF managed components
+        uses: actions/cache@v4
+        with:
+          path: |
+            managed_components
+            ~/.cache/Espressif/ComponentManager
+          key: esp-idf-components-${{ runner.os }}-${{ hashFiles('**/idf_component.yml', 'dependencies.lock', 'sdkconfig.defaults') }}
+          restore-keys: |
+            esp-idf-components-${{ runner.os }}-
+
+      - name: Build ESP-IDF firmware
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.4.1
+          target: esp32s3
+          path: .
+          command: idf.py build
+
+      - name: Verify firmware outputs and zero Wi-Fi symbols
+        run: |
+          test -f build/yby-watch.bin
+          test -f build/bootloader/bootloader.bin
+          test -f build/partition_table/partition-table.bin
+          if grep -q "esp_wifi_init" build/yby-watch.map; then
+            echo "ERROR: esp_wifi_init found in build/yby-watch.map (Wi-Fi must remain disabled in MVP v0.1)"
+            exit 1
+          fi
+          echo "OK: Binaries generated and zero esp_wifi_init references in linker map"
+
+      - name: Upload firmware binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: yby-watch-esp32s3-${{ github.sha }}
+          path: |
+            build/yby-watch.bin
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+            build/flash_args
+          retention-days: 14
