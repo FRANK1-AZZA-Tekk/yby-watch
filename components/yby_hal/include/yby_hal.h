@@ -47,6 +47,7 @@ typedef struct {
     uint16_t battery_mv;
     uint16_t vbus_mv;
     uint8_t battery_pct;
+    uint16_t charge_limit_ma;
     bool rail_aldo2_bl;
     bool rail_aldo3_disp_touch;
     bool rail_aldo4_lora;

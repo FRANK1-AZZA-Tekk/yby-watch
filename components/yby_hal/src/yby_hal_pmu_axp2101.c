@@ -168,9 +168,6 @@ esp_err_t yby_hal_pmu_init(void)
 
 esp_err_t yby_hal_pmu_set_rail(yby_pmu_rail_t rail, bool enable)
 {
-    if (!s_pmu_online) {
-        return ESP_ERR_INVALID_STATE;
-    }
     uint8_t reg = AXP_REG_LDO_ONOFF0;
     uint8_t bit = 0;
 
@@ -208,6 +205,10 @@ esp_err_t yby_hal_pmu_set_rail(yby_pmu_rail_t rail, bool enable)
             break;
         default:
             return ESP_ERR_INVALID_ARG;
+    }
+
+    if (!s_pmu_online) {
+        return ESP_ERR_INVALID_STATE;
     }
 
     return yby_hal_i2c_update_bits(YBY_I2C_BUS_MAIN, s_pmu_dev, reg, bit, enable ? bit : 0);
@@ -254,13 +255,25 @@ esp_err_t yby_hal_pmu_set_charge_current_ma(uint16_t current_ma)
     return yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_ICC_CHG, code);
 }
 
+static uint16_t decode_icc_ma(uint8_t icc_reg)
+{
+    uint8_t code = icc_reg & 0x1FU;
+    if (code <= 8U) {
+        return (uint16_t)(code * 25U);
+    }
+    if (code <= 16U) {
+        return (uint16_t)(200U + (code - 8U) * 100U);
+    }
+    return 1000U;
+}
+
 esp_err_t yby_hal_pmu_read_status(yby_pmu_status_t *out_status)
 {
     if (!s_pmu_online || out_status == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
     yby_pmu_status_t st = {0};
-    uint8_t s1 = 0, s2 = 0, pct = 0, ldo0 = 0, dcdc = 0;
+    uint8_t s1 = 0, s2 = 0, pct = 0, ldo0 = 0, dcdc = 0, icc = 0;
 
     esp_err_t err = yby_hal_i2c_read_regs(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_STATUS1, &s1, 1);
     if (err != ESP_OK) {
@@ -270,12 +283,14 @@ esp_err_t yby_hal_pmu_read_status(yby_pmu_status_t *out_status)
     yby_hal_i2c_read_regs(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_BAT_PERCENT, &pct, 1);
     yby_hal_i2c_read_regs(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_LDO_ONOFF0, &ldo0, 1);
     yby_hal_i2c_read_regs(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_DCDC_ONOFF, &dcdc, 1);
+    yby_hal_i2c_read_regs(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_ICC_CHG, &icc, 1);
 
     st.battery_present = ((s1 & (1U << 3)) != 0);
     st.vbus_present = ((s1 & (1U << 5)) != 0);
     /* STATUS2 bits [6:5]: 01 = charging, 10 = discharging */
     st.charging = (((s2 >> 5) & 0x03U) == 0x01U);
     st.battery_pct = (pct <= 100U) ? pct : 100U;
+    st.charge_limit_ma = decode_icc_ma(icc);
 
     read_u14_mv(AXP_REG_VBAT_H, &st.battery_mv);
     read_u14_mv(AXP_REG_VBUS_H, &st.vbus_mv);

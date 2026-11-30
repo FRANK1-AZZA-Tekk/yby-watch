@@ -37,13 +37,20 @@ STANDBY_PERIPHERALS = ("AUDIO_MAX98357",)
 
 ALL_PERIPHERALS = MANDATORY_PERIPHERALS + STANDBY_PERIPHERALS + POLICY_DISABLED_PERIPHERALS
 VALID_STATUSES = ("OK", "FAIL", "UNAVAILABLE", "DISABLED_BY_POLICY")
+REQUIRED_POLICY_KEYS = ("lora", "gnss", "wifi", "mic_cont")
+CRITICAL_RESET_REASONS = ("PANIC", "TASK_WDT", "INT_WDT", "WDT", "BROWNOUT")
 
 DEFAULT_OUTPUT_PATH = Path(__file__).resolve().parents[1] / "results" / "boot-diag.json"
 
 
-def parse_boot_log(lines: list[str], source_label: str = "<stdin>") -> dict[str, Any]:
+def parse_boot_log(
+    lines: list[str],
+    source_label: str = "<stdin>",
+    allow_safe_mode: bool = False,
+) -> dict[str, Any]:
     found: dict[str, dict[str, str]] = {}
     psram_lines: list[str] = []
+    psram_info: dict[str, str] = {}
     boot_info: dict[str, str] = {}
 
     for raw_line in lines:
@@ -56,7 +63,10 @@ def parse_boot_log(lines: list[str], source_label: str = "<stdin>") -> dict[str,
 
         m_psram = PSRAM_RE.search(line)
         if m_psram:
-            psram_lines.append(m_psram.group(1).strip())
+            psram_text = m_psram.group(1).strip()
+            psram_lines.append(psram_text)
+            for k, v in KV_RE.findall(psram_text):
+                psram_info[k] = v
             continue
 
         m_info = BOOT_INFO_RE.search(line)
@@ -140,14 +150,52 @@ def parse_boot_log(lines: list[str], source_label: str = "<stdin>") -> dict[str,
             "passed": passed,
         }
 
-    if boot_info:
-        if boot_info.get("boot_mode") == "SAFE_MODE":
-            warnings.append("Boot reported SAFE_MODE active.")
-        for policy_key in ("lora", "gnss", "wifi", "mic_cont"):
-            if policy_key in boot_info and boot_info[policy_key] != "OFF":
+    if not boot_info:
+        errors.append("Missing mandatory [BOOT_INFO] line in boot log.")
+    else:
+        boot_mode = boot_info.get("boot_mode", "")
+        if boot_mode == "SAFE_MODE":
+            msg = "Boot reported SAFE_MODE active."
+            if allow_safe_mode:
+                warnings.append(msg)
+            else:
+                errors.append(msg + " Pass --allow-safe-mode only for degraded diagnostics.")
+        elif boot_mode != "NORMAL":
+            errors.append(
+                f"Unexpected or missing boot_mode in [BOOT_INFO]: got '{boot_mode or 'MISSING'}'"
+            )
+
+        reset_reason = boot_info.get("reset_reason", "")
+        if reset_reason in CRITICAL_RESET_REASONS:
+            warnings.append(f"Critical reset_reason observed in [BOOT_INFO]: {reset_reason}")
+
+        for policy_key in REQUIRED_POLICY_KEYS:
+            if policy_key not in boot_info:
+                errors.append(f"Missing required policy key '{policy_key}' in [BOOT_INFO].")
+            elif boot_info[policy_key] != "OFF":
                 errors.append(
                     f"Policy violation in [BOOT_INFO]: {policy_key} must be OFF, "
                     f"got {boot_info[policy_key]}"
+                )
+
+    if not psram_lines:
+        errors.append("Missing mandatory [PSRAM_DIAG] line in boot log.")
+    else:
+        psram_status = psram_info.get("status", "")
+        if psram_status != "OK":
+            errors.append(
+                f"PSRAM diagnostic did not pass: status={psram_status or 'MISSING'} "
+                f"(line: {psram_lines[-1]})"
+            )
+        else:
+            det_str = psram_info.get("detected_bytes", "0")
+            try:
+                det_bytes = int(det_str)
+            except ValueError:
+                det_bytes = 0
+            if det_bytes <= 0:
+                errors.append(
+                    f"PSRAM diagnostic reported invalid detected_bytes={det_str}."
                 )
 
     overall_pass = len(errors) == 0 and all(
@@ -155,12 +203,13 @@ def parse_boot_log(lines: list[str], source_label: str = "<stdin>") -> dict[str,
     )
 
     return {
-        "schema_version": "1.1",
+        "schema_version": "1.2",
         "generated_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
         "source": source_label,
         "overall_status": "PASS" if overall_pass else "FAIL",
         "passed": overall_pass,
         "boot_info": boot_info,
+        "psram_info": psram_info,
         "summary": {
             "total_expected": len(ALL_PERIPHERALS),
             "detected": len(found),
@@ -246,6 +295,11 @@ def main(argv: list[str] | None = None) -> int:
         default=str(DEFAULT_OUTPUT_PATH),
         help="Output JSON report path (default: test/results/boot-diag.json).",
     )
+    parser.add_argument(
+        "--allow-safe-mode",
+        action="store_true",
+        help="Downgrade boot_mode=SAFE_MODE from error to warning during bench diagnostics.",
+    )
     args = parser.parse_args(argv)
 
     if args.logfile == "-":
@@ -259,7 +313,11 @@ def main(argv: list[str] | None = None) -> int:
         lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
         source_label = str(log_path)
 
-    report = parse_boot_log(lines, source_label=source_label)
+    report = parse_boot_log(
+        lines,
+        source_label=source_label,
+        allow_safe_mode=args.allow_safe_mode,
+    )
 
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)

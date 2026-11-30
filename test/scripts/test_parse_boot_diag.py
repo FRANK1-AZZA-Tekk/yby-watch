@@ -15,7 +15,7 @@ import parse_boot_diag  # noqa: E402
 
 SAMPLE_PASS_LOG = """\
 I (320) yby_boot: [PSRAM_DIAG] enabled=yes mode=QSPI detected_bytes=8388608 status=OK
-I (405) yby_boot: [BOOT_INFO] fw_version=0.1.0-alpha reset_reason=POWERON reset_count=3 lora=OFF gnss=OFF wifi=OFF mic_cont=OFF boot_mode=NORMAL
+I (405) yby_boot: [BOOT_INFO] fw_version=0.1.0-alpha idf_ver=v5.4.1 reset_reason=POWERON reset_count=3 lora=OFF gnss=OFF wifi=OFF mic_cont=OFF boot_mode=NORMAL
 I (410) yby_boot: [BOOT_DIAG] PMU_AXP2101    | OK                 | AXP2101 chip_id=0x4A Vbat=3920mV
 I (415) yby_boot: [BOOT_DIAG] DISPLAY_ST7789 | OK                 | ST7789V3 240x240 SPI2+LEDC ready
 I (420) yby_boot: [BOOT_DIAG] TOUCH_FT6336   | OK                 | FT6336U I2C1(0x38) chip_id=0x64
@@ -55,14 +55,71 @@ class ParseBootDiagTests(unittest.TestCase):
 
     def test_boot_info_safe_mode_and_policy_violation(self) -> None:
         safe_log = SAMPLE_PASS_LOG.replace("boot_mode=NORMAL", "boot_mode=SAFE_MODE")
-        report = parse_boot_diag.parse_boot_log(safe_log.splitlines(), "test")
-        self.assertEqual(report["boot_info"]["boot_mode"], "SAFE_MODE")
-        self.assertTrue(any("SAFE_MODE" in w for w in report["warnings"]))
+
+        # SAFE_MODE fails acceptance by default
+        report_strict = parse_boot_diag.parse_boot_log(safe_log.splitlines(), "test")
+        self.assertFalse(report_strict["passed"])
+        self.assertEqual(report_strict["boot_info"]["boot_mode"], "SAFE_MODE")
+        self.assertTrue(any("SAFE_MODE" in e for e in report_strict["errors"]))
+
+        # SAFE_MODE can be downgraded to warning with explicit allow_safe_mode=True
+        report_allowed = parse_boot_diag.parse_boot_log(
+            safe_log.splitlines(), "test", allow_safe_mode=True
+        )
+        self.assertTrue(report_allowed["passed"])
+        self.assertTrue(any("SAFE_MODE" in w for w in report_allowed["warnings"]))
 
         bad_wifi_log = SAMPLE_PASS_LOG.replace("wifi=OFF", "wifi=ON")
         report_wifi = parse_boot_diag.parse_boot_log(bad_wifi_log.splitlines(), "test")
         self.assertFalse(report_wifi["passed"])
         self.assertTrue(any("wifi" in e for e in report_wifi["errors"]))
+
+    def test_missing_boot_info_or_policy_key_fails(self) -> None:
+        no_info = [ln for ln in SAMPLE_PASS_LOG.splitlines() if "[BOOT_INFO]" not in ln]
+        report = parse_boot_diag.parse_boot_log(no_info, "test")
+        self.assertFalse(report["passed"])
+        self.assertTrue(any("[BOOT_INFO]" in e for e in report["errors"]))
+
+        missing_key = SAMPLE_PASS_LOG.replace("mic_cont=OFF ", "")
+        report_key = parse_boot_diag.parse_boot_log(missing_key.splitlines(), "test")
+        self.assertFalse(report_key["passed"])
+        self.assertTrue(any("mic_cont" in e for e in report_key["errors"]))
+
+    def test_psram_missing_or_fail_blocks_pass(self) -> None:
+        no_psram = [ln for ln in SAMPLE_PASS_LOG.splitlines() if "[PSRAM_DIAG]" not in ln]
+        report_missing = parse_boot_diag.parse_boot_log(no_psram, "test")
+        self.assertFalse(report_missing["passed"])
+        self.assertTrue(any("[PSRAM_DIAG]" in e for e in report_missing["errors"]))
+
+        failed_psram = SAMPLE_PASS_LOG.replace(
+            "detected_bytes=8388608 status=OK",
+            "detected_bytes=0 status=FAIL",
+        )
+        report_fail = parse_boot_diag.parse_boot_log(failed_psram.splitlines(), "test")
+        self.assertFalse(report_fail["passed"])
+        self.assertTrue(any("PSRAM" in e for e in report_fail["errors"]))
+
+    def test_critical_reset_reason_warns_and_standby_audio_semantics(self) -> None:
+        wdt_log = SAMPLE_PASS_LOG.replace("reset_reason=POWERON", "reset_reason=TASK_WDT")
+        report_wdt = parse_boot_diag.parse_boot_log(wdt_log.splitlines(), "test")
+        self.assertTrue(report_wdt["passed"])
+        self.assertTrue(any("TASK_WDT" in w for w in report_wdt["warnings"]))
+
+        unavail_audio = SAMPLE_PASS_LOG.replace(
+            "AUDIO_MAX98357 | OK",
+            "AUDIO_MAX98357 | UNAVAILABLE",
+        )
+        report_unavail = parse_boot_diag.parse_boot_log(unavail_audio.splitlines(), "test")
+        self.assertTrue(report_unavail["passed"])
+        self.assertTrue(any("AUDIO_MAX98357" in w for w in report_unavail["warnings"]))
+
+        fail_audio = SAMPLE_PASS_LOG.replace(
+            "AUDIO_MAX98357 | OK",
+            "AUDIO_MAX98357 | FAIL",
+        )
+        report_fail = parse_boot_diag.parse_boot_log(fail_audio.splitlines(), "test")
+        self.assertFalse(report_fail["passed"])
+        self.assertTrue(any("AUDIO_MAX98357" in e for e in report_fail["errors"]))
 
     def test_mandatory_fail_blocks_pass(self) -> None:
         bad_log = SAMPLE_PASS_LOG.replace(
@@ -105,6 +162,28 @@ class ParseBootDiagTests(unittest.TestCase):
             log_file.write_text("no diag lines here\n", encoding="utf-8")
             rc = parse_boot_diag.main([str(log_file), "--output", str(out_json)])
             self.assertEqual(rc, 2)
+
+    def test_cli_stdin_and_allow_safe_mode_flag(self) -> None:
+        import io
+        from unittest import mock
+
+        safe_log = SAMPLE_PASS_LOG.replace("boot_mode=NORMAL", "boot_mode=SAFE_MODE")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_strict = Path(tmpdir) / "strict.json"
+            out_allowed = Path(tmpdir) / "allowed.json"
+
+            with mock.patch("sys.stdin", io.StringIO(safe_log)):
+                rc_strict = parse_boot_diag.main(["-", "--output", str(out_strict)])
+            self.assertEqual(rc_strict, 1)
+
+            with mock.patch("sys.stdin", io.StringIO(safe_log)):
+                rc_allowed = parse_boot_diag.main(
+                    ["-", "--allow-safe-mode", "--output", str(out_allowed)]
+                )
+            self.assertEqual(rc_allowed, 0)
+            payload = json.loads(out_allowed.read_text(encoding="utf-8"))
+            self.assertTrue(payload["passed"])
+            self.assertEqual(payload["source"], "<stdin>")
 
 
 if __name__ == "__main__":

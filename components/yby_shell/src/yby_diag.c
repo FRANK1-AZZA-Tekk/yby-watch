@@ -141,13 +141,17 @@ static bool test_battery(char *out, size_t out_len)
 {
     yby_pmu_status_t pmu = {0};
     esp_err_t err = yby_hal_pmu_read_status(&pmu);
-    bool plausible = (err == ESP_OK && pmu.battery_pct <= 100U &&
-                      (pmu.vbus_present || (pmu.battery_mv >= 2800U && pmu.battery_mv <= 4450U)));
+    bool vbat_ok = pmu.battery_present
+                       ? (pmu.battery_mv >= 2800U && pmu.battery_mv <= 4450U)
+                       : pmu.vbus_present;
+    bool plausible = (err == ESP_OK && pmu.battery_pct <= 100U && vbat_ok);
 
-    char detail[96];
-    snprintf(detail, sizeof(detail), "vbat=%umV pct=%u%% vbus=%d chg=%d",
+    char detail[112];
+    snprintf(detail, sizeof(detail), "vbat=%umV pct=%u%% bat_present=%d vbus=%d chg=%d",
              (unsigned)pmu.battery_mv, (unsigned)pmu.battery_pct,
-             pmu.vbus_present ? 1 : 0, pmu.charging ? 1 : 0);
+             pmu.battery_present ? 1 : 0,
+             pmu.vbus_present ? 1 : 0,
+             pmu.charging ? 1 : 0);
     emit_test_result("battery", plausible, detail, out, out_len);
     return plausible;
 }
@@ -214,16 +218,18 @@ static bool test_power(char *out, size_t out_len)
 
     bool radios_off = tel.lora_off && tel.gnss_off && tel.wifi_off &&
                       !pmu.rail_aldo4_lora && !pmu.rail_bldo1_gnss && !pmu.rail_dc3_gnss_legacy;
-    bool pass = (err_t == ESP_OK && err_p == ESP_OK && radios_off);
+    bool chg_safe = (pmu.charge_limit_ma > 0U && pmu.charge_limit_ma <= 125U);
+    bool pass = (err_t == ESP_OK && err_p == ESP_OK && radios_off && chg_safe);
 
-    char detail[128];
+    char detail[144];
     snprintf(detail, sizeof(detail),
-             "mode=%s aldo4_lora=%d bldo1_gnss=%d dc3_gnss=%d wifi_off=%d ds_blk=%d est_uwh=%lu",
+             "mode=%s aldo4_lora=%d bldo1_gnss=%d dc3_gnss=%d wifi_off=%d chg_lim=%umA ds_blk=%d est_uwh=%lu",
              yby_power_mode_str(tel.current_mode),
              pmu.rail_aldo4_lora ? 1 : 0,
              pmu.rail_bldo1_gnss ? 1 : 0,
              pmu.rail_dc3_gnss_legacy ? 1 : 0,
              tel.wifi_off ? 1 : 0,
+             (unsigned)pmu.charge_limit_ma,
              tel.deep_sleep_blocked ? 1 : 0,
              (unsigned long)tel.estimated_uwh);
     emit_test_result("power", pass, detail, out, out_len);
@@ -321,8 +327,7 @@ esp_err_t yby_diag_run_command(const char *cmd, char *out_summary, size_t out_le
         return test_power(out_summary, out_len) ? ESP_OK : ESP_FAIL;
     }
     if (strcmp(norm, "all") == 0) {
-        yby_diag_run_all(out_summary, out_len);
-        return ESP_OK;
+        return yby_diag_run_all_ui(NULL, out_summary, out_len) ? ESP_OK : ESP_FAIL;
     }
 
     emit_test_result("unknown", false, "unsupported_safe_command", out_summary, out_len);
