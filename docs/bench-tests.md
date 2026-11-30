@@ -36,7 +36,7 @@
 
 1. Firmware compilado com `ESP-IDF v5.4.1` (`idf.py set-target esp32s3 && idf.py build`).
 2. Porta serial identificada corretamente no seu sistema (ver passo a passo Linux/macOS/Windows no [`README.md`](../README.md) — **não presuma `/dev/ttyACM0`**).
-3. Para acionar os comandos `[YBY_TEST]` via BLE: conectar no Xiaomi 12 ao dispositivo `YBY-Watch` e escrever na característica **Comando de Teste** (`79627905-...`). Alternativamente, 3 cliques curtos consecutivos (< 1,5 s) no botão físico **PWR** acionam a bateria de diagnóstico serial seguro.
+3. Para acionar os comandos `[YBY_TEST]` via BLE: pareie o Xiaomi 12 abrindo a janela física (**2 cliques curtos em PWR** -> 60 s, LE Secure Connections + bonding), conecte a `YBY-Watch` e escreva na característica **Comando de Teste** (`79627905-...`). Alternativamente, **3 cliques curtos consecutivos (< 1,5 s)** no botão físico **PWR** acionam a bateria de diagnóstico serial seguro.
 
 ---
 
@@ -61,6 +61,7 @@ python3 test/scripts/parse_boot_diag.py boot.log
 
 - **Resultado esperado:**
   - Exit code `0` em `parse_boot_diag.py` e geração de `test/results/boot-diag.json` com `"overall_status": "PASS"`.
+  - `[BOOT_INFO]` exibindo versão do firmware, motivo do reset, `reset_count` incremental persistido em NVS, política de rádios (`lora=OFF gnss=OFF wifi=OFF mic_cont=OFF`) e `boot_mode=NORMAL` (ou `SAFE_MODE` caso algum periférico crítico tenha falhado sem travar o sistema).
   - `[PSRAM_DIAG]` reportando `status=OK` e tamanho esperado (`8388608` bytes / 8 MB).
   - 6 periféricos obrigatórios com `OK`: `PMU_AXP2101`, `DISPLAY_ST7789`, `TOUCH_FT6336`, `IMU_BMA423`, `RTC_PCF8563`, `HAPTIC_DRV2605`.
   - `AUDIO_MAX98357` com `OK` (standby) ou `UNAVAILABLE`.
@@ -173,26 +174,29 @@ python3 test/scripts/parse_boot_diag.py boot.log
 
 ---
 
-## Teste 8 — BLE NimBLE
+## Teste 8 — BLE NimBLE (Endurecido: SC + Bonding + RPA + Pareamento Físico)
 
-- **Objetivo:** validar advertising como `YBY-Watch`, conexão com Xiaomi 12, leitura/escrita das 6 características GATT, confirmação MCP explícita, desconexão e reconexão automática.
+- **Objetivo:** validar advertising como `YBY-Watch` com Privacy/RPA, bloqueio de pareamento sem ação física, janela de pareamento por 2 cliques no botão PWR (`60 s`) com LE Secure Connections e bonding persistente em NVS, leitura/escrita protegida das 6 características GATT, confirmação MCP explícita, timeout/desconexão com retorno a `BODY` e reconexão automática.
 - **Pré-condições:** firmware rodando, Xiaomi 12 com nRF Connect (ou cliente YBY) próximo (< 2 m).
 - **Comando:**
-  1. Localize `YBY-Watch` no Xiaomi 12 e conecte.
-  2. Leia a característica **Telemetria** (`79627901-...`).
-  3. Escreva `YBY|Teste BLE OK` em **Notificação** (`79627902-...`).
-  4. Escreva `42:Permitir acao teste?` em **Confirmação MCP** (`79627903-...`) e observe que **nenhuma resposta é enviada até toque explícito em `Sim` ou `Nao`**.
-  5. Escreva `test ble` em **Comando de Teste** (`79627905-...`).
-  6. Desconecte no Xiaomi 12, aguarde 5 s e reconecte.
+  1. **Sem** acionar o botão PWR, tente parear um smartphone ainda não pareado e confirme que o pareamento é bloqueado (`[YBY_ERROR] component=ble code=PAIRING_LOCKED`).
+  2. Acione **2 cliques curtos no botão físico PWR** (`<= 1,2 s`) para abrir a janela de pareamento por `60 s` (observe a passkey de 6 dígitos na HUD e no log serial).
+  3. Localize `YBY-Watch` no Xiaomi 12, conecte e conclua o pareamento **LE Secure Connections** inserindo a passkey exibida.
+  4. Leia a característica **Telemetria** (`79627901-...`).
+  5. Escreva `YBY|Teste BLE OK` em **Notificação** (`79627902-...`).
+  6. Escreva `42:Permitir acao teste?` em **Confirmação MCP** (`79627903-...`) e observe que **nenhuma resposta é enviada até toque explícito em `Sim` ou `Nao`**.
+  7. Escreva `test ble` em **Comando de Teste** (`79627905-...`).
+  8. Desconecte no Xiaomi 12, aguarde 5 s e reconecte **sem abrir novamente a janela de pareamento** (validando bonding persistente + resolução RPA).
 - **Resultado esperado:**
-  - Logs estruturados `[BLE_EVENT] TYPE=CONNECT ...` e `[BLE_EVENT] TYPE=DISCONNECT ...`.
+  - Logs estruturados `[BLE_EVENT]`, `[YBY_EVENT] type=ble ...` e `[YBY_METRIC] name=ble_connected ...`.
+  - Pareamento aceito somente com janela física aberta; bond preservado após desconexão/reboot.
   - Notificação exibida na HUD com botão `OK`.
   - Confirmação MCP responde `APPROVED:42` ou `REJECTED:42` somente após toque físico do usuário.
-  - Serial imprime `[YBY_TEST] NAME=ble STATUS=PASS DETAIL=...`.
-  - Advertising reinicia automaticamente após desconexão e permite reconexão sem reiniciar o relógio.
-- **Como registrar o resultado:** anotar RSSI aproximado, sucesso das 6 características, comportamento da confirmação MCP e linha `[YBY_TEST] NAME=ble ...`.
-- **Critério de falha:** dispositivo não aparece no scan, falha ao descobrir serviço/características, resposta MCP automática sem toque, ou falha de reconexão.
-- **Ação de correção:** verificar `sdkconfig.defaults` (NimBLE ativo, Wi-Fi desabilitado) e logs de erro de `ble_gap_adv_start` em `components/yby_shell/src/yby_ble.c`.
+  - Serial imprime `[YBY_TEST] NAME=ble STATUS=PASS DETAIL=...` reportando `sc=1 bond=1 rpa=1`.
+  - Advertising reinicia automaticamente após desconexão e permite reconexão automática de peer pareado sem reiniciar o relógio.
+- **Como registrar o resultado:** anotar RSSI aproximado, confirmação de bloqueio sem janela física, sucesso do pareamento SC/passkey, reconexão com bond, comportamento MCP e linha `[YBY_TEST] NAME=ble ...`.
+- **Critério de falha:** dispositivo não aparece no scan, aceita pareamento de peer desconhecido com janela fechada, falha ao descobrir serviço/características, resposta MCP automática sem toque, perda de bond após reboot ou falha de reconexão.
+- **Ação de correção:** verificar `sdkconfig.defaults` (NimBLE SC/NVS persist/RPA ativos, Wi-Fi desabilitado), limpar bond antigo no Android caso a flash tenha sido apagada (`erase-flash`) e inspecionar `[BLE_EVENT]`/`[YBY_ERROR]` em `components/yby_shell/src/yby_ble.c`.
 
 ---
 

@@ -4,7 +4,7 @@ Firmware ESP-IDF modular, seguro, eficiente e testável para o **LilyGO T-Watch 
 
 Este repositório contém exclusivamente o firmware do relógio. O cérebro do ecossistema YBY (memória, agentes, LLM, roteador de IA e ferramentas MCP) permanece em repositório separado (`yby-core`).
 
-> **Estado atual (Fase P0.1):** firmware compilado e estabilizado para **validação física inicial em bancada**. Nenhum periférico é considerado validado em hardware real até captura de log físico e preenchimento de [`docs/bench-tests.md`](docs/bench-tests.md).
+> **Estado atual (Fase P0.2 — Hardening, Observabilidade, Segurança BLE e CI):** firmware endurecido e compilado para **validação física inicial em bancada**. Nenhum periférico é considerado validado em hardware real até captura de log físico e preenchimento de [`docs/bench-tests.md`](docs/bench-tests.md).
 
 ---
 
@@ -26,23 +26,25 @@ O relógio **não** compete com o PC, **não** executa ASR/LLM/TTS, **não** man
 
 ## Escopo do MVP (`YBY Watch Core v0.1`)
 
-1. Boot determinístico com diagnóstico de PSRAM (`[PSRAM_DIAG]`) e diagnóstico completo dos 10 periféricos (`[BOOT_DIAG]`: `OK`, `FAIL`, `UNAVAILABLE`, `DISABLED_BY_POLICY`).
-2. Display IPS ST7789V3 (240x240) com **LVGL 9** e HUD básica de alto contraste:
+1. Boot determinístico com `[BOOT_INFO]` (versão, motivo do reset, contador persistente de resets em NVS, política de rádios, modo `NORMAL`/`SAFE_MODE`), diagnóstico de PSRAM (`[PSRAM_DIAG]`) e diagnóstico completo dos 10 periféricos (`[BOOT_DIAG]`: `OK`, `FAIL`, `UNAVAILABLE`, `DISABLED_BY_POLICY`).
+2. **Safe Mode** por periférico: falhas em Display, BLE, IMU ou PMU não travam o relógio nem disparam Watchdog — o firmware degrada de forma controlada, vibra padrão de erro e mantém logs + wake por botão PWR.
+3. **Telemetria estruturada** (`components/yby_telemetry`): logs padronizados `[YBY_METRIC]`, `[YBY_EVENT]` e `[YBY_ERROR]` para bateria, estado da FSM, BLE, gestos, fila offline, erros por componente, tempo de boot, tempo de sessão e tempo de tela ativa.
+4. Display IPS ST7789V3 (240x240) com **LVGL 9** e HUD básica de alto contraste:
    - Hora (RTC PCF8563)
    - Bateria (PMU AXP2101)
    - Status BLE
    - Status do sistema (estado da FSM)
    - Botão **Status** (alvo >= 44 px)
    - Botão **Silenciar** (alvo >= 44 px)
-3. Touch capacitivo FT6336U em barramento I2C dedicado (sem sleep irreversível).
-4. PMU AXP2101 com leitura de bateria, limite seguro de carga (`<= 125 mA`) e desligamento explícito de LoRa (`ALDO4`) e GNSS (`BLDO1` + `DC3`).
-5. IMU BMA423 com gesto de levantar pulso, virar pulso, duplo toque, detecção de inatividade/sono e limiares configuráveis em `main/yby_config.h`.
-6. Vibração háptica via DRV2605.
-7. Relógio de tempo real PCF8563.
-8. Canal **BLE-first** (`YBY-Watch`, NimBLE GATT) com características de telemetria, notificação, comando de teste, confirmação MCP, sincronização de hora e drenagem de fila offline.
-9. Modo de diagnóstico serial seguro (`[YBY_TEST]`) controlável por BLE ou sequência do botão físico PWR.
-10. Fila offline persistente em NVS com limite explícito e contador de descartes (sem perda silenciosa).
-11. Modos operacionais da máquina de estados (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`).
+5. Touch capacitivo FT6336U em barramento I2C dedicado (sem sleep irreversível).
+6. PMU AXP2101 com leitura de bateria, limite seguro de carga (`<= 125 mA`) e desligamento explícito de LoRa (`ALDO4`) e GNSS (`BLDO1` + `DC3`).
+7. IMU BMA423 com gesto de levantar pulso, virar pulso, duplo toque, detecção de inatividade/sono e limiares configuráveis em `main/yby_config.h`.
+8. Vibração háptica via DRV2605 (incluindo padrão distinto de erro para Safe Mode).
+9. Relógio de tempo real PCF8563.
+10. Canal **BLE-first endurecido** (`YBY-Watch`, NimBLE GATT) com **LE Secure Connections**, **bonding persistente em NVS**, **Privacy/RPA**, **pareamento apenas por ação física com timeout (60 s)** e 6 características separadas (telemetria, notificação, diagnóstico, confirmação MCP explícita, sincronização de hora e drenagem offline).
+11. Modo de diagnóstico serial seguro (`[YBY_TEST]`) controlável por BLE autenticado ou sequência do botão físico PWR.
+12. Fila offline persistente em NVS com limite explícito e contador de descartes (sem perda silenciosa).
+13. Modos operacionais da máquina de estados (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`).
 
 Fora do MVP v0.1: LoRa ativo, GNSS ativo, Wi-Fi permanente, gravação contínua de microfone, YBY VOICE, wake word, ASR, LLM, TTS e menus profundos.
 
@@ -241,6 +243,36 @@ python test/scripts/parse_boot_diag.py boot.log
 
 ---
 
+## Comandos Físicos (Botão PWR), Safe Mode e Observabilidade
+
+### Ações do Botão Físico PWR
+
+| Sequência no Botão PWR | Ação |
+|---|---|
+| **1 clique curto** | Acorda a tela (`BODY`/`SLEEP` -> `AWAKE`) ou retorna a `BODY` quando acordado |
+| **2 cliques curtos (`<= 1,2 s`)** | Abre janela de **pareamento BLE físico** por `60 s` (LE Secure Connections + Bonding + RPA) |
+| **3 cliques curtos (`<= 1,5 s`)** | Executa bateria segura de diagnóstico serial (`[YBY_TEST]` nos 10 subsistemas) |
+
+### Safe Mode (Recuperação Segura por Periférico)
+
+| Falha Detectada | Comportamento Seguro |
+|---|---|
+| **Display ST7789** | Pula inicialização/renderização LVGL; mantém logs seriais, vibração de erro e wake por PWR |
+| **BLE NimBLE** | Força modo `OFFLINE`; mantém fila local em NVS e diagnósticos locais |
+| **IMU BMA423** | Desabilita detecção de gestos (`yby_sense`); mantém wake por botão físico PWR |
+| **PMU AXP2101** | Bloqueia entrada em Deep Sleep, registra `[YBY_ERROR]` crítico e vibra padrão de erro |
+
+### Formato de Telemetria Estruturada
+
+```text
+[YBY_METRIC] name=battery_pct value=72 unit=%
+[YBY_METRIC] name=state value=AWAKE
+[YBY_EVENT] type=gesture name=wrist_raise
+[YBY_ERROR] component=ble code=TIMEOUT detail=idle_conn_timeout
+```
+
+---
+
 ## Como Testar
 
 - **Testes unitários Python (scripts de bancada):**
@@ -269,10 +301,11 @@ yby-watch/
 │  └─ yby_boot.c              # Sequência de boot, [PSRAM_DIAG] e [BOOT_DIAG]
 ├─ components/
 │  ├─ yby_hal/                # Único acesso a GPIO, I2C, SPI, UART, I2S + diagnósticos
+│  ├─ yby_telemetry/          # Telemetria estruturada ([YBY_METRIC], [YBY_EVENT], [YBY_ERROR])
 │  ├─ yby_power/              # Política AXP2101, sleep, wake e telemetria de energia
 │  ├─ yby_sense/              # Gestos BMA423 com debounce configurável (sem microfone)
 │  ├─ yby_ui/                 # LVGL 9, HUD minimalista, notificações e confirmação MCP
-│  ├─ yby_shell/              # FSM, BLE-first (6 características) e modo diagnóstico serial
+│  ├─ yby_shell/              # FSM, Safe Mode, BLE endurecido (6 características) e diagnóstico serial
 │  └─ yby_offline/            # Fila offline persistente em NVS, alarmes e sync BLE
 ├─ docs/
 │  ├─ hardware-map.md         # Pinos, barramentos, AXP2101, alertas e guia PSRAM QSPI/OCT
