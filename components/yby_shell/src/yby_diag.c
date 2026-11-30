@@ -3,7 +3,9 @@
 #include "yby_hal.h"
 #include "yby_offline.h"
 #include "yby_power.h"
+#include "yby_safe_mode.h"
 #include "yby_shell.h"
+#include "yby_telemetry.h"
 
 #include <ctype.h>
 #include <stdbool.h>
@@ -26,6 +28,7 @@ static void emit_test_result(const char *name,
     const char *safe_detail = (detail != NULL && detail[0] != '\0') ? detail : "n/a";
 
     ESP_LOGI(TAG, "[YBY_TEST] NAME=%s STATUS=%s DETAIL=%s", name, status, safe_detail);
+    yby_telemetry_event("diag", name, status);
     if (out_buf != NULL && out_len > 0) {
         snprintf(out_buf, out_len, "[YBY_TEST] NAME=%s STATUS=%s DETAIL=%s",
                  name, status, safe_detail);
@@ -151,12 +154,24 @@ static bool test_battery(char *out, size_t out_len)
 
 static bool test_ble(char *out, size_t out_len)
 {
-    bool linked = yby_ble_is_connected();
-    char detail[96];
-    snprintf(detail, sizeof(detail), "dev=YBY-Watch linked=%d adv_ready=1 wifi=OFF",
-             linked ? 1 : 0);
-    emit_test_result("ble", true, detail, out, out_len);
-    return true;
+    yby_safe_mode_state_t safe = {0};
+    yby_safe_mode_get_state(&safe);
+
+    yby_ble_sec_info_t sec = {0};
+    yby_ble_get_sec_info(&sec);
+
+    bool pass = !safe.ble_failed && sec.sc_enabled;
+    char detail[128];
+    snprintf(detail, sizeof(detail),
+             "dev=YBY-Watch linked=%d sc=%d enc=%d bond=%d rpa=%d pairing_open=%d wifi=OFF",
+             sec.connected ? 1 : 0,
+             sec.sc_enabled ? 1 : 0,
+             sec.encrypted ? 1 : 0,
+             sec.bonded ? 1 : 0,
+             sec.rpa_enabled ? 1 : 0,
+             sec.pairing_open ? 1 : 0);
+    emit_test_result("ble", pass, detail, out, out_len);
+    return pass;
 }
 
 static bool test_offline_queue(char *out, size_t out_len)
@@ -179,8 +194,11 @@ static bool test_state_machine(char *out, size_t out_len)
     const char *name = yby_shell_state_str(cur);
     bool pass = (strcmp(name, "UNKNOWN") != 0);
 
-    char detail[96];
-    snprintf(detail, sizeof(detail), "current=%s states=BODY|AWAKE|LINKED|OFFLINE|SLEEP", name);
+    char detail[128];
+    snprintf(detail, sizeof(detail),
+             "current=%s boot_mode=%s errs=%lu states=BODY|AWAKE|LINKED|OFFLINE|SLEEP",
+             name, yby_safe_mode_boot_str(),
+             (unsigned long)yby_telemetry_get_total_errors());
     emit_test_result("state_machine", pass, detail, out, out_len);
     return pass;
 }
@@ -196,14 +214,15 @@ static bool test_power(char *out, size_t out_len)
                       !pmu.rail_aldo4_lora && !pmu.rail_bldo1_gnss && !pmu.rail_dc3_gnss_legacy;
     bool pass = (err_t == ESP_OK && err_p == ESP_OK && radios_off);
 
-    char detail[112];
+    char detail[128];
     snprintf(detail, sizeof(detail),
-             "mode=%s aldo4_lora=%d bldo1_gnss=%d dc3_gnss=%d wifi_off=%d est_uwh=%lu",
+             "mode=%s aldo4_lora=%d bldo1_gnss=%d dc3_gnss=%d wifi_off=%d ds_blk=%d est_uwh=%lu",
              yby_power_mode_str(tel.current_mode),
              pmu.rail_aldo4_lora ? 1 : 0,
              pmu.rail_bldo1_gnss ? 1 : 0,
              pmu.rail_dc3_gnss_legacy ? 1 : 0,
              tel.wifi_off ? 1 : 0,
+             tel.deep_sleep_blocked ? 1 : 0,
              (unsigned long)tel.estimated_uwh);
     emit_test_result("power", pass, detail, out, out_len);
     return pass;
