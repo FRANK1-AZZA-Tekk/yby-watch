@@ -5,10 +5,12 @@
 #include "yby_safe_mode.h"
 #include "yby_sense.h"
 #include "yby_shell.h"
+#include "yby_telemetry.h"
 #include "yby_ui.h"
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -127,6 +129,10 @@ void app_main(void)
         ESP_LOGE(TAG, "Shell start failed (%s)", esp_err_to_name(err));
     }
 
-    ESP_LOGI(TAG, "YBY Watch Core v%s running (mode=%s, BLE-first, offline-first)",
-             YBY_FW_VERSION, yby_safe_mode_boot_str());
+    int64_t boot_ms = esp_timer_get_time() / 1000LL;
+    yby_telemetry_metric_int("boot_time_ms", boot_ms, "ms");
+    yby_telemetry_event("system", "boot_complete", yby_safe_mode_boot_str());
+
+    ESP_LOGI(TAG, "YBY Watch Core v%s running (mode=%s, boot=%lldms, BLE-first, offline-first)",
+             YBY_FW_VERSION, yby_safe_mode_boot_str(), (long long)boot_ms);
 }

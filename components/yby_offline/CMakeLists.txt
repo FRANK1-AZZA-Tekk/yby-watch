@@ -4,6 +4,7 @@ idf_component_register(
     INCLUDE_DIRS
         "include"
     REQUIRES
+        yby_telemetry
         nvs_flash
         esp_timer
         log

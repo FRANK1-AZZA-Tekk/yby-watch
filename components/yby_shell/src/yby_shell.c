@@ -6,6 +6,7 @@
 #include "yby_power.h"
 #include "yby_safe_mode.h"
 #include "yby_sense.h"
+#include "yby_telemetry.h"
 #include "yby_ui.h"
 
 #include <stdio.h>
@@ -37,9 +38,15 @@ static yby_state_t s_state = YBY_STATE_AWAKE;
 static bool s_silent_mode = false;
 static bool s_ble_linked = false;
 static int64_t s_last_activity_ms = 0;
+static int64_t s_session_start_ms = 0;
 static int64_t s_pwr_last_click_ms = 0;
 static uint8_t s_pwr_click_count = 0;
 static bool s_pwr_woke_on_first_click = false;
+
+static bool is_screen_active_state(yby_state_t st)
+{
+    return (st == YBY_STATE_AWAKE || st == YBY_STATE_LINKED || st == YBY_STATE_OFFLINE);
+}
 
 static int64_t now_ms(void)
 {
@@ -58,9 +65,14 @@ static void transition_state(yby_state_t next)
     if (s_state == next) {
         return;
     }
+    int64_t now = now_ms();
+    bool was_active = is_screen_active_state(s_state);
+    bool will_be_active = is_screen_active_state(next);
+
     ESP_LOGI(TAG, "FSM transition: %s -> %s",
              yby_shell_state_str(s_state), yby_shell_state_str(next));
     s_state = next;
+    yby_telemetry_metric_str("state", yby_shell_state_str(next));
 
     switch (next) {
         case YBY_STATE_BODY:    yby_power_set_mode(YBY_PWR_MODE_BODY); break;
@@ -69,6 +81,22 @@ static void transition_state(yby_state_t next)
         case YBY_STATE_OFFLINE: yby_power_set_mode(YBY_PWR_MODE_OFFLINE); break;
         case YBY_STATE_SLEEP:   yby_power_set_mode(YBY_PWR_MODE_SLEEP); break;
         default: break;
+    }
+
+    if (!was_active && will_be_active) {
+        s_session_start_ms = now;
+    } else if (was_active && !will_be_active && s_session_start_ms > 0) {
+        int64_t dur_ms = (now > s_session_start_ms) ? (now - s_session_start_ms) : 0;
+        s_session_start_ms = 0;
+        yby_telemetry_metric_int("session_time_ms", dur_ms, "ms");
+
+        yby_power_telemetry_t pwr = {0};
+        if (yby_power_get_telemetry(&pwr) == ESP_OK) {
+            uint64_t active_ms = pwr.mode_time_ms[YBY_PWR_MODE_AWAKE] +
+                                 pwr.mode_time_ms[YBY_PWR_MODE_LINKED] +
+                                 pwr.mode_time_ms[YBY_PWR_MODE_OFFLINE];
+            yby_telemetry_metric_uint("screen_active_ms", active_ms, "ms");
+        }
     }
 }
 
@@ -416,6 +444,12 @@ static void ble_on_pairing_state(bool open, bool bonded, int status, void *ctx)
     yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
 }
 
+static void ble_on_error(const char *code, const char *detail, void *ctx)
+{
+    (void)ctx;
+    yby_telemetry_error("ble", code ? code : "ERR", detail);
+}
+
 static void process_event(const yby_shell_event_t *evt)
 {
     switch (evt->type) {
@@ -492,6 +526,8 @@ static void process_event(const yby_shell_event_t *evt)
         case YBY_EVT_BLE_CONNECTED:
             s_ble_linked = true;
             s_last_activity_ms = now_ms();
+            yby_telemetry_metric_int("ble_connected", 1, NULL);
+            yby_telemetry_event("ble", "connected", NULL);
             if (s_state != YBY_STATE_BODY && s_state != YBY_STATE_SLEEP) {
                 transition_state(YBY_STATE_LINKED);
             }
@@ -501,6 +537,8 @@ static void process_event(const yby_shell_event_t *evt)
 
         case YBY_EVT_BLE_DISCONNECTED:
             s_ble_linked = false;
+            yby_telemetry_metric_int("ble_connected", 0, NULL);
+            yby_telemetry_event("ble", "disconnected", NULL);
             if (s_state == YBY_STATE_LINKED) {
                 transition_state(YBY_STATE_OFFLINE);
             }
@@ -553,7 +591,11 @@ static void process_event(const yby_shell_event_t *evt)
         case YBY_EVT_BLE_PAIRING_STATE: {
             bool open = ((evt->id & 1U) != 0U);
             bool bonded = ((evt->id & 2U) != 0U);
-            if (!open && bonded && evt->code == 0) {
+            yby_telemetry_metric_int("ble_bonded", bonded ? 1 : 0, NULL);
+            if (open) {
+                yby_telemetry_event("ble", "pairing_window_open", NULL);
+            } else if (bonded && evt->code == 0) {
+                yby_telemetry_event("ble", "bonded", "nvs_persisted");
                 play_haptic_if_allowed(YBY_HAPTIC_CONFIRM, true);
                 yby_ui_show_status_card("BLE pareado\nBond salvo em NVS");
             } else if (evt->code != 0) {
@@ -681,6 +723,7 @@ esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
         .on_offline_drain_request = ble_on_offline_drain_req,
         .on_pairing_passkey = ble_on_pairing_passkey,
         .on_pairing_state = ble_on_pairing_state,
+        .on_error = ble_on_error,
         .get_telemetry = format_telemetry_json,
         .get_offline_status = format_offline_status_json,
     };
@@ -702,6 +745,10 @@ esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
     if (ok != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
+
+    s_session_start_ms = now_ms();
+    yby_telemetry_metric_str("state", yby_shell_state_str(s_state));
+    yby_telemetry_metric_int("ble_connected", 0, NULL);
 
     ESP_LOGI(TAG, "Shell FSM started (boot_mode=%s, state=%s, screen_timeout=%lums, sleep_timeout=%lums, ble_timeout=%lums)",
              yby_safe_mode_boot_str(),

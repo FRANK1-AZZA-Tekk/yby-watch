@@ -14,4 +14,5 @@ idf_component_register(
         yby_ui
         yby_shell
         yby_offline
+        yby_telemetry
 )

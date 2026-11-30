@@ -1,4 +1,5 @@
 #include "yby_offline.h"
+#include "yby_telemetry.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -144,11 +145,14 @@ esp_err_t yby_offline_enqueue(yby_offline_evt_type_t type, const char *payload)
     if (s_meta.count >= s_meta.capacity) {
         if (s_policy == YBY_OFFLINE_REJECT_NEW) {
             s_meta.dropped_count++;
+            uint32_t dropped_now = s_meta.dropped_count;
             ESP_LOGW(TAG, "Offline queue full (%u/%u): REJECT_NEW (total dropped=%lu)",
                      (unsigned)s_meta.count, (unsigned)s_meta.capacity,
-                     (unsigned long)s_meta.dropped_count);
+                     (unsigned long)dropped_now);
             persist_locked();
             xSemaphoreGive(s_lock);
+            yby_telemetry_error("offline", "QUEUE_DROP", "reject_new");
+            yby_telemetry_metric_uint("offline_queue_dropped", dropped_now, NULL);
             return ESP_ERR_NO_MEM;
         }
         /* YBY_OFFLINE_DROP_OLDEST */
@@ -158,6 +162,8 @@ esp_err_t yby_offline_enqueue(yby_offline_evt_type_t type, const char *payload)
         s_meta.dropped_count++;
         ESP_LOGW(TAG, "Offline queue full: DROP_OLDEST seq=%lu (total dropped=%lu)",
                  (unsigned long)dropped_seq, (unsigned long)s_meta.dropped_count);
+        yby_telemetry_error("offline", "QUEUE_DROP", "drop_oldest");
+        yby_telemetry_metric_uint("offline_queue_dropped", s_meta.dropped_count, NULL);
     }
 
     uint16_t tail = (uint16_t)((s_meta.head + s_meta.count) % s_meta.capacity);
@@ -170,9 +176,11 @@ esp_err_t yby_offline_enqueue(yby_offline_evt_type_t type, const char *payload)
         snprintf(slot->payload, sizeof(slot->payload), "%s", payload);
     }
     s_meta.count++;
+    uint16_t cur_count = s_meta.count;
 
     esp_err_t err = persist_locked();
     xSemaphoreGive(s_lock);
+    yby_telemetry_metric_uint("offline_queue_count", cur_count, NULL);
     return err;
 }
 
@@ -212,8 +220,10 @@ esp_err_t yby_offline_ack_pop(uint32_t expected_seq_id)
 
     s_meta.head = (uint16_t)((s_meta.head + 1U) % s_meta.capacity);
     s_meta.count--;
+    uint16_t cur_count = s_meta.count;
     esp_err_t err = persist_locked();
     xSemaphoreGive(s_lock);
+    yby_telemetry_metric_uint("offline_queue_count", cur_count, NULL);
     return err;
 }
 

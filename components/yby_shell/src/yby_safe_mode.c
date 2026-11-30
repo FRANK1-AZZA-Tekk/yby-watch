@@ -1,4 +1,5 @@
 #include "yby_safe_mode.h"
+#include "yby_telemetry.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -46,26 +47,32 @@ void yby_safe_mode_evaluate_hal(const yby_hal_diag_report_t *report,
                 s_state.pmu_failed = true;
                 s_state.failure_count++;
                 append_reason("pmu");
+                yby_telemetry_error("pmu", "HAL_FAIL", e->detail);
             } else if (strcmp(e->name, "DISPLAY_ST7789") == 0) {
                 s_state.display_failed = true;
                 s_state.failure_count++;
                 append_reason("display");
+                yby_telemetry_error("display", "HAL_FAIL", e->detail);
             } else if (strcmp(e->name, "IMU_BMA423") == 0) {
                 s_state.imu_failed = true;
                 s_state.failure_count++;
                 append_reason("imu");
+                yby_telemetry_error("imu", "HAL_FAIL", e->detail);
             } else if (strcmp(e->name, "RTC_PCF8563") == 0) {
                 s_state.rtc_failed = true;
                 s_state.failure_count++;
                 append_reason("rtc");
+                yby_telemetry_error("boot", "RTC_FAIL", e->detail);
             } else if (strcmp(e->name, "TOUCH_FT6336") == 0) {
                 s_state.touch_failed = true;
                 s_state.failure_count++;
                 append_reason("touch");
+                yby_telemetry_error("display", "TOUCH_FAIL", e->detail);
             } else if (strcmp(e->name, "HAPTIC_DRV2605") == 0) {
                 s_state.haptic_failed = true;
                 s_state.failure_count++;
                 append_reason("haptic");
+                yby_telemetry_error("boot", "HAPTIC_FAIL", e->detail);
             }
         }
     }
@@ -80,6 +87,8 @@ void yby_safe_mode_evaluate_hal(const yby_hal_diag_report_t *report,
                  s_state.reason[0] ? s_state.reason : "unknown",
                  s_state.display_failed, s_state.imu_failed,
                  s_state.pmu_failed, s_state.ble_failed);
+        yby_telemetry_event("safe_mode", "activated",
+                            s_state.reason[0] ? s_state.reason : "hardware_fail");
     } else {
         ESP_LOGI(TAG, "Boot mode NORMAL (degraded_noncritical=%u reason=%s)",
                  (unsigned)s_state.failure_count,
@@ -101,6 +110,7 @@ void yby_safe_mode_mark_ble_failed(const char *detail)
     s_state.boot_mode = YBY_BOOT_MODE_SAFE_MODE;
     ESP_LOGE(TAG, "BLE failed -> SAFE_MODE + OFFLINE fallback (%s)",
              detail ? detail : "init_error");
+    yby_telemetry_error("ble", "INIT_FAIL", detail ? detail : "init_error");
 }
 
 void yby_safe_mode_mark_display_failed(const char *detail)
@@ -113,6 +123,7 @@ void yby_safe_mode_mark_display_failed(const char *detail)
     s_state.boot_mode = YBY_BOOT_MODE_SAFE_MODE;
     ESP_LOGE(TAG, "Display failed -> SAFE_MODE headless (%s)",
              detail ? detail : "ui_error");
+    yby_telemetry_error("display", "UI_INIT_FAIL", detail ? detail : "ui_error");
 }
 
 void yby_safe_mode_get_state(yby_safe_mode_state_t *out)

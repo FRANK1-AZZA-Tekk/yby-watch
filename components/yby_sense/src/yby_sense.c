@@ -1,5 +1,6 @@
 #include "yby_sense.h"
 #include "yby_hal.h"
+#include "yby_telemetry.h"
 
 #include <stdlib.h>
 
@@ -28,6 +29,19 @@ static yby_sense_cb_t s_cb = NULL;
 static void *s_cb_ctx = NULL;
 static bool s_initialized = false;
 static int64_t s_last_motion_ms = 0;
+static uint32_t s_gestures_total = 0;
+
+static const char *gesture_event_name(yby_gesture_t g)
+{
+    switch (g) {
+        case YBY_GESTURE_RAISE_WRIST:    return "wrist_raise";
+        case YBY_GESTURE_WRIST_TWIST:    return "wrist_twist";
+        case YBY_GESTURE_DOUBLE_TAP:     return "double_tap";
+        case YBY_GESTURE_INACTIVITY:     return "inactivity";
+        case YBY_GESTURE_SLEEP_DETECTED: return "sleep_detected";
+        default:                         return "none";
+    }
+}
 
 static void apply_threshold_defaults(yby_sense_thresholds_t *th)
 {
@@ -52,7 +66,10 @@ static void emit_gesture(yby_gesture_t g, int64_t ts_ms)
      * Critical Sense Rule: gestures wake the UI/system via callback/event queue
      * and NEVER activate the PDM microphone.
      */
+    s_gestures_total++;
     ESP_LOGI(TAG, "Gesture detected: %s (mic stays OFF)", yby_sense_gesture_str(g));
+    yby_telemetry_event("gesture", gesture_event_name(g), NULL);
+    yby_telemetry_metric_uint("gestures_total", s_gestures_total, NULL);
     if (s_cb != NULL) {
         s_cb(g, ts_ms, s_cb_ctx);
     }

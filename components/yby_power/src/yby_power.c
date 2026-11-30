@@ -1,5 +1,6 @@
 #include "yby_power.h"
 #include "yby_hal.h"
+#include "yby_telemetry.h"
 
 #include <string.h>
 
@@ -31,6 +32,8 @@ static void *s_cb_ctx = NULL;
 static int64_t s_mode_entered_ms = 0;
 static bool s_initialized = false;
 static bool s_deep_sleep_blocked = false;
+static int s_last_logged_bat_pct = -1;
+static bool s_pmu_read_failed_logged = false;
 
 static int64_t now_ms(void)
 {
@@ -72,6 +75,7 @@ static void poll_pmu_once(bool notify_cb)
     if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(100)) == pdTRUE) {
         account_current_mode_locked();
         if (err == ESP_OK) {
+            s_pmu_read_failed_logged = false;
             s_telemetry.battery_present = pmu.battery_present;
             s_telemetry.vbus_present = pmu.vbus_present;
             s_telemetry.charging = pmu.charging;
@@ -80,11 +84,20 @@ static void poll_pmu_once(bool notify_cb)
             s_telemetry.lora_off = !pmu.rail_aldo4_lora;
             s_telemetry.gnss_off = (!pmu.rail_bldo1_gnss && !pmu.rail_dc3_gnss_legacy);
             low_bat = (pmu.battery_present && !pmu.charging && pmu.battery_pct <= 15U);
+        } else if (!s_pmu_read_failed_logged) {
+            s_pmu_read_failed_logged = true;
+            yby_telemetry_error("pmu", "READ_FAIL", esp_err_to_name(err));
         }
         s_telemetry.wifi_off = s_cfg.keep_wifi_off;
         s_telemetry.deep_sleep_blocked = s_deep_sleep_blocked;
         snap = s_telemetry;
         xSemaphoreGive(s_lock);
+    }
+
+    if (err == ESP_OK && (int)snap.battery_pct != s_last_logged_bat_pct) {
+        s_last_logged_bat_pct = (int)snap.battery_pct;
+        yby_telemetry_metric_uint("battery_pct", snap.battery_pct, "%");
+        yby_telemetry_metric_uint("battery_mv", snap.battery_mv, "mV");
     }
 
     if (notify_cb && s_cb != NULL) {
@@ -282,6 +295,7 @@ esp_err_t yby_power_enter_deep_sleep(bool wake_imu, bool wake_pwr_btn, uint32_t 
     }
     if (s_deep_sleep_blocked) {
         ESP_LOGE(TAG, "Refusing deep sleep: PMU failed (Safe Mode active)");
+        yby_telemetry_error("pmu", "DEEP_SLEEP_BLOCKED", "safe_mode");
         return ESP_ERR_INVALID_STATE;
     }
     yby_power_set_mode(YBY_PWR_MODE_SLEEP);

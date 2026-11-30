@@ -5,6 +5,7 @@ idf_component_register(
         "include"
     REQUIRES
         yby_hal
+        yby_telemetry
         esp_pm
         esp_timer
         log

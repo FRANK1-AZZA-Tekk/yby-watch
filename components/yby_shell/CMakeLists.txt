@@ -14,6 +14,7 @@ idf_component_register(
         yby_sense
         yby_ui
         yby_offline
+        yby_telemetry
         bt
         nvs_flash
         esp_timer
