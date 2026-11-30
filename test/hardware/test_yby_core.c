@@ -6,8 +6,11 @@
 #include "unity.h"
 #include "yby_hal.h"
 #include "yby_offline.h"
+#include "yby_power.h"
+#include "yby_safe_mode.h"
 #include "yby_sense.h"
 #include "yby_shell.h"
+#include "yby_telemetry.h"
 
 TEST_CASE("hal enforces LoRa and GNSS disabled by policy", "[yby_hal][policy]")
 {
@@ -77,4 +80,36 @@ TEST_CASE("sense config accepts custom gesture thresholds", "[yby_sense]")
     TEST_ASSERT_EQUAL(ESP_OK, yby_sense_init(&cfg));
     TEST_ASSERT_EQUAL_STRING("RAISE_WRIST", yby_sense_gesture_str(YBY_GESTURE_RAISE_WRIST));
     TEST_ASSERT_EQUAL_STRING("DOUBLE_TAP", yby_sense_gesture_str(YBY_GESTURE_DOUBLE_TAP));
+}
+
+TEST_CASE("safe mode activates on PMU failure and blocks deep sleep", "[yby_safe_mode][yby_power]")
+{
+    yby_hal_diag_report_t fake = {0};
+    fake.count = 1;
+    fake.entries[0].name = "PMU_AXP2101";
+    fake.entries[0].status = YBY_HAL_FAIL;
+
+    yby_safe_mode_state_t st = {0};
+    yby_safe_mode_evaluate_hal(&fake, &st);
+    TEST_ASSERT_TRUE(st.pmu_failed);
+    TEST_ASSERT_EQUAL(YBY_BOOT_MODE_SAFE_MODE, st.boot_mode);
+    TEST_ASSERT_EQUAL_STRING("SAFE_MODE", yby_safe_mode_boot_str());
+
+    yby_power_set_deep_sleep_blocked(true);
+    TEST_ASSERT_TRUE(yby_power_is_deep_sleep_blocked());
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, yby_power_enter_deep_sleep(false, true, 0));
+    yby_power_set_deep_sleep_blocked(false);
+}
+
+TEST_CASE("telemetry records component error counts cleanly", "[yby_telemetry]")
+{
+    uint32_t before_ble = yby_telemetry_get_error_count("ble");
+    uint32_t before_total = yby_telemetry_get_total_errors();
+
+    yby_telemetry_metric_int("battery_pct", 80, "%");
+    yby_telemetry_event("gesture", "wrist_raise", NULL);
+    yby_telemetry_error("ble", "TIMEOUT", "unit_test");
+
+    TEST_ASSERT_EQUAL_UINT32(before_ble + 1U, yby_telemetry_get_error_count("ble"));
+    TEST_ASSERT_EQUAL_UINT32(before_total + 1U, yby_telemetry_get_total_errors());
 }

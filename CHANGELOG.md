@@ -6,10 +6,23 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ---
 
-## [watch-v0.1.0-alpha] — Preparação P0.1 (Validação Física Pendente)
+## [watch-v0.1.0-alpha] — Hardening P0.2 + Preparação P0.1 (Validação Física Pendente)
 
 ### Adicionado
 
+- **Hardening de Segurança BLE (`yby_ble` + `sdkconfig.defaults`):**
+  - LE Secure Connections obrigatório (`sm_sc=1`, `sm_sc_only=1`, `sm_mitm=1`, legado desabilitado).
+  - Bonding persistente em NVS (`ble_store_config_init`) e Privacidade com endereço aleatório resolúvel (RPA, rotação de 900 s).
+  - Pareamento bloqueado por padrão e aberto apenas por ação física intencional (2 cliques curtos no botão PWR -> janela de `60 s` com PIN de 6 dígitos na tela e timeout automático).
+  - Todas as 6 características GATT protegidas por criptografia (`BLE_GATT_CHR_F_READ_ENC` / `BLE_GATT_CHR_F_WRITE_ENC` + verificação de link criptografado em runtime).
+- **Safe Mode / Degradação Graciosa (`yby_safe_mode`):**
+  - Avaliação automática no boot (`boot_mode=NORMAL` vs `SAFE_MODE`) sem travar a FSM nem disparar Task Watchdog Timer.
+  - Display falho -> modo headless (logs + háptico de erro + wake por PWR); BLE falho -> modo `OFFLINE` forçado preservando fila NVS; IMU falho -> gestos desativados mantendo wake por PWR; PMU falho -> bloqueio explícito de deep sleep (`yby_power_set_deep_sleep_blocked(true)`).
+- **Observabilidade Estruturada (`components/yby_telemetry`):**
+  - Componente leve sem acesso a GPIO/HAL emitindo `[YBY_METRIC]`, `[YBY_EVENT]` e `[YBY_ERROR]` para as 9 métricas centrais (`battery_pct`/`battery_mv`, `state`, `ble_connected`/`ble_bonded`, eventos de gestos + `gestures_total`, `offline_queue_count`/`offline_queue_dropped`, erros por componente, `boot_time_ms`, `session_time_ms`, `screen_active_ms`).
+- **Diagnóstico de Boot Enriquecido (`main/yby_boot.c` + `parse_boot_diag.py`):**
+  - Linha `[BOOT_INFO]` com versão do firmware, motivo de reset legível (`reset_reason`), contador persistente de resets em NVS (`reset_count`), política de rádios e `boot_mode=NORMAL|SAFE_MODE`.
+  - Parser Python atualizado para validar `[BOOT_INFO]`, `[PSRAM_DIAG]` e os 10 periféricos `[BOOT_DIAG]`, com 7 testes unitários automatizados.
 - **Arquitetura Modular ESP-IDF v5.4.1 + FreeRTOS + LVGL 9 (`esp32s3`):**
   - `components/yby_hal`: abstração isolada de hardware para LilyGO T-Watch S3 Plus LoRa SX1262 (AXP2101, ST7789V3, FT6336U, BMA423, PCF8563, DRV2605L, MAX98357A em standby).
   - `components/yby_power`: gestão de modos (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`), leitura de bateria via AXP2101 e preparo de Light/Deep Sleep.

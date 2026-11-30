@@ -104,7 +104,7 @@ idf.py -p <PORTA_SERIAL> flash
 | RTC | PCF8563 | Obrigatório (`OK`) | Implementado (`yby_hal`) | **Pendente** (aguardando bancada) |
 | Háptico | DRV2605L | Obrigatório (`OK`) | Implementado (`yby_hal`) | **Pendente** (aguardando bancada) |
 | Áudio TX | MAX98357A | Standby / Reservado (`OK`/`STANDBY`) | Pino/standby controlado (`yby_hal`) | **Pendente** (aguardando bancada) |
-| BLE | ESP32-S3 NimBLE | Canal principal (6 características) | Implementado (`yby_ble`) | **Pendente** (aguardando Xiaomi 12) |
+| BLE | ESP32-S3 NimBLE | Canal principal (LE SC, bonding NVS, RPA, pareamento físico 60 s, GATT ENC) | Implementado (`yby_ble`) | **Pendente** (aguardando Xiaomi 12) |
 | LoRa | SX1262 | `DISABLED_BY_POLICY` | Rail `ALDO4=OFF`, pinos Hi-Z | **Pendente** (verificar no log) |
 | GNSS | MIA-M10Q | `DISABLED_BY_POLICY` | Rails `BLDO1/DC3=OFF`, UART off | **Pendente** (verificar no log) |
 | Microfone | PDM | `DISABLED_BY_POLICY` | Desligado continuamente | **Pendente** (verificar no log) |
@@ -119,4 +119,5 @@ idf.py -p <PORTA_SERIAL> flash
 3. **Limiares de gestos não calibrados no pulso:** os valores em `main/yby_config.h` são iniciais e precisam de calibração em hardware real seguindo `docs/gesture-calibration.md`.
 4. **Consumo real não medido:** ainda não há medições de corrente via PPK2, multímetro ou medidor USB; nenhuma estimativa substitui a medição real em `docs/power-budget.md`.
 5. **Escopo restrito ao Core v0.1:** YBY VOICE, ASR, LLM, TTS, Wi-Fi, microfone contínuo, GNSS e LoRa estão deliberadamente fora desta release.
-6. **Segurança BLE de bancada:** a release alpha usa serviço GATT aberto para facilitar validação via nRF Connect no Xiaomi 12; pareamento com bonding/whitelist fica planejado para fases posteriores, mantendo bloqueio total de ações sensíveis sem confirmação explícita do usuário.
+6. **Pareamento BLE físico obrigatório (P0.2):** todas as 6 características GATT exigem link criptografado (LE Secure Connections + bonding em NVS + RPA). Para parear um novo telefone (ex.: Xiaomi 12), execute **2 cliques curtos no botão físico PWR** para abrir a janela de pareamento de `60 s` e confirme o PIN exibido no relógio. Ações sensíveis MCP continuam bloqueadas até aprovação explícita do usuário.
+7. **Safe Mode e Observabilidade (P0.2):** falhas de Display, BLE, IMU ou PMU colocam o firmware em `boot_mode=SAFE_MODE` com degradação controlada sem travar o watchdog, e a telemetria estruturada (`[YBY_METRIC]`, `[YBY_EVENT]`, `[YBY_ERROR]`, `[BOOT_INFO]`) registra métricas em tempo real no serial.
