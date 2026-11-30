@@ -1,6 +1,8 @@
 idf_component_register(
     SRCS
         "src/yby_ui.c"
+        "src/yby_ui_theme.c"
+        "src/yby_ui_dotmatrix.c"
         "src/yby_ui_hud.c"
     INCLUDE_DIRS
         "include"
