@@ -1,180 +1,250 @@
-# Roteiro de Testes de Bancada — YBY Watch Core v0.1
+# Checklist de Validação Física (Bancada) — YBY Watch Core v0.1
 
-Todos os testes abaixo devem ser executados no hardware físico **LilyGO T-Watch S3 Plus LoRa (SX1262)** antes de habilitar otimizações ou evoluir para a fase P1.
-
-Registre os resultados observados (passou/falhou, valores reais e SHA do commit).
+> **Regra Crítica #13:** nenhum periférico deve ser marcado como validado sem log real capturado no hardware físico **LilyGO T-Watch S3 Plus LoRa (SX1262)**.
 
 ---
 
-## Pré-requisitos de Bancada
+## Registro da Sessão de Bancada
 
-- Cabo USB-C de dados conectado ao PC Linux/macOS/Windows.
-- `idf.py` (ESP-IDF v5.3+) instalado e ativo no shell.
-- Smartphone **Xiaomi 12** com app BLE de teste (ex.: nRF Connect) ou cliente YBY.
-- Amperímetro USB de precisão ou Nordic Power Profiler Kit II (PPK2) em série com a bateria (para o Teste 9).
+- **Data:** `[AAAA-MM-DD]`
+- **Responsável:** `[Nome]`
+- **Commit SHA (`git rev-parse --short HEAD`):** `[SHA]`
+- **Tag / Branch:** `cursor/yby-watch-core-v01-7a34`
+- **Sistema Operacional e Porta Serial:** `[Linux / macOS / Windows] — [<PORTA>]`
+- **Smartphone de Teste BLE:** `Xiaomi 12` (app: `[nRF Connect / cliente YBY]`)
+- **Instrumento de Medição de Energia:** `[Medidor USB / Nordic PPK2 / Multímetro]`
 
----
+### Checklist Resumido
 
-## Teste 1 — Boot e Diagnóstico de Hardware
-
-**Objetivo:** confirmar boot limpo, ausência de resets por Watchdog/Brownout e relatório de diagnóstico dos 10 periféricos.
-
-**Procedimento:**
-1. Grave o firmware (`idf.py -p <PORTA> flash monitor`).
-2. Capture o log completo desde o ROM bootloader até a entrada no estado `BODY`/`AWAKE`.
-3. Opcionalmente valide o log com `python3 test/scripts/parse_boot_diag.py < boot.log`.
-
-**Critérios de aprovação:**
-- Boot sem `Guru Meditation`, sem `TG0WDT`/`TWDT` e sem `PSRAM init failed`.
-- `I2C_NUM_0` detecta `0x34` (AXP2101), `0x19` (BMA423), `0x51` (PCF8563) e `0x5A` (DRV2605, após `BLDO2=ON`).
-- `I2C_NUM_1` detecta `0x38` (FT6336U).
-- Relatório de diagnóstico exibe:
-  - `AXP2101`: `OK`
-  - `ST7789V3`: `OK`
-  - `FT6336U`: `OK`
-  - `BMA423`: `OK`
-  - `PCF8563`: `OK`
-  - `DRV2605`: `OK`
-  - `MAX98357A`: `OK` ou `DISABLED_BY_POLICY` (standby)
-  - `MIC_PDM`: `DISABLED_BY_POLICY`
-  - `GNSS`: `DISABLED_BY_POLICY` (`BLDO1=OFF`, `DC3=OFF`)
-  - `LORA_SX1262`: `DISABLED_BY_POLICY` (`ALDO4=OFF`)
+| # | Teste | Status (`[ ]` / `PASS` / `FAIL`) | Evidência / Arquivo |
+|---:|---|---|---|
+| 1 | Boot e diagnóstico (`[PSRAM_DIAG]` + `[BOOT_DIAG]`) | `[ ]` | `test/results/boot-diag.json` |
+| 2 | Display ST7789 | `[ ]` | `[YBY_TEST] NAME=display` |
+| 3 | Touch FT6336 | `[ ]` | `[YBY_TEST] NAME=touch` |
+| 4 | PMU AXP2101 | `[ ]` | `[YBY_TEST] NAME=battery` |
+| 5 | IMU BMA423 | `[ ]` | `[YBY_TEST] NAME=imu` |
+| 6 | RTC PCF8563 | `[ ]` | `[YBY_TEST] NAME=rtc` |
+| 7 | Vibração DRV2605 | `[ ]` | `[YBY_TEST] NAME=haptic` |
+| 8 | BLE NimBLE | `[ ]` | `[YBY_TEST] NAME=ble` |
+| 9 | Fila offline | `[ ]` | `[YBY_TEST] NAME=offline_queue` |
+| 10 | Máquina de estados | `[ ]` | `[YBY_TEST] NAME=state_machine` |
+| 11 | Consumo por modo | `[ ]` | `docs/power-budget.md` |
 
 ---
 
-## Teste 2 — Display ST7789V3 + LVGL 9
+## Pré-requisitos Gerais
 
-**Objetivo:** validar orientação, contraste, taxa de atualização e elementos da HUD inicial.
-
-**Procedimento:**
-1. Observe a tela após o boot.
-2. Verifique visualmente a presença de:
-   - Hora (`HH:MM`)
-   - Percentual/tensão de bateria
-   - Indicador BLE (`BLE: ADV` / `BLE: LINKED` / `BLE: OFF`)
-   - Status do sistema (`AWAKE` / `LINKED` / `OFFLINE` / `BODY`)
-   - Botão **Status** (altura >= 44 px)
-   - Botão **Silenciar** (altura >= 44 px)
-3. Verifique controle de brilho do backlight (GPIO45 PWM) sem cintilação visível.
-
-**Critérios de aprovação:**
-- Imagem nítida 240x240, cores corretas (sem inversão RGB/BGR), alto contraste e sem artefatos de DMA/SPI.
+1. Firmware compilado com `ESP-IDF v5.4.1` (`idf.py set-target esp32s3 && idf.py build`).
+2. Porta serial identificada corretamente no seu sistema (ver passo a passo Linux/macOS/Windows no [`README.md`](../README.md) — **não presuma `/dev/ttyACM0`**).
+3. Para acionar os comandos `[YBY_TEST]` via BLE: conectar no Xiaomi 12 ao dispositivo `YBY-Watch` e escrever na característica **Comando de Teste** (`79627905-...`). Alternativamente, 3 cliques curtos consecutivos (< 1,5 s) no botão físico **PWR** acionam a bateria de diagnóstico serial seguro.
 
 ---
 
-## Teste 3 — Touch Capacitivo FT6336U
+## Teste 1 — Boot e Diagnóstico
 
-**Objetivo:** validar coordenadas, alinhamento com a HUD e ausência de travamento após escurecer/acender tela.
+- **Objetivo:** validar boot limpo sem resets de Watchdog/Brownout, diagnóstico de PSRAM (`[PSRAM_DIAG]`) e status dos 10 periféricos (`[BOOT_DIAG]`).
+- **Pré-condições:** cabo USB-C de dados conectado, porta `<PORTA>` identificada, ambiente ESP-IDF ativo.
+- **Comando:**
 
-**Procedimento:**
-1. Toque no botão **Status** e observe a atualização/cartão de telemetria e log serial.
-2. Toque no botão **Silenciar** e confirme a alternância do modo silencioso na HUD e no log.
-3. Deixe a tela entrar em modo `BODY` (backlight apagado) e acorde o relógio novamente; toque nos dois botões outra vez.
+```bash
+# Linux / macOS:
+idf.py -p <PORTA> flash
+idf.py -p <PORTA> monitor | tee boot.log
+# (aguarde ~10s, encerre com Ctrl+] e rode o parser:)
+python3 test/scripts/parse_boot_diag.py boot.log
 
-**Critérios de aprovação:**
-- 100% dos toques reconhecidos dentro da área >= 44 px sem deslocamento de eixo X/Y.
-- Touch continua respondendo normalmente após múltiplos ciclos `AWAKE -> BODY -> AWAKE` (comprova que FT6336U não entrou em sleep irrecuperável).
+# Windows (PowerShell):
+# idf.py -p COMx flash
+# idf.py -p COMx monitor | Tee-Object -FilePath boot.log
+# python test/scripts/parse_boot_diag.py boot.log
+```
 
----
-
-## Teste 4 — PMU AXP2101 e Bateria
-
-**Objetivo:** validar leitura de bateria, limite de carga seguro e desligamento dos trilhos proibidos.
-
-**Procedimento:**
-1. Com cabo USB conectado, verifique no log de telemetria: `VBUS present = true`, `charging`, tensão da bateria (`mV`) e percentual (`%`).
-2. Desconecte o USB (se com bateria carregada) e verifique transição para descarga.
-3. Confirme nos registradores reportados pelo diagnóstico que:
-   - `ALDO4` (LoRa) = `0` (OFF)
-   - `BLDO1` (GNSS novo) = `0` (OFF)
-   - `DC3` (GNSS antigo) = `0` (OFF)
-   - Corrente de carga configurada <= `125 mA`.
-
-**Critérios de aprovação:**
-- Tensão de bateria plausível (`3300–4350 mV`), percentual coerente (`0–100%`), trilhos de LoRa e GNSS confirmadamente desligados.
+- **Resultado esperado:**
+  - Exit code `0` em `parse_boot_diag.py` e geração de `test/results/boot-diag.json` com `"overall_status": "PASS"`.
+  - `[PSRAM_DIAG]` reportando `status=OK` e tamanho esperado (`8388608` bytes / 8 MB).
+  - 6 periféricos obrigatórios com `OK`: `PMU_AXP2101`, `DISPLAY_ST7789`, `TOUCH_FT6336`, `IMU_BMA423`, `RTC_PCF8563`, `HAPTIC_DRV2605`.
+  - `AUDIO_MAX98357` com `OK` (standby) ou `UNAVAILABLE`.
+  - 3 periféricos desabilitados por política com `DISABLED_BY_POLICY`: `LORA_SX1262`, `GNSS_M10Q`, `MIC_PDM`.
+- **Como registrar o resultado:** marcar `[x] PASS` na tabela acima, anexar resumo de `test/results/boot-diag.json` e registrar o modo de PSRAM detectado em `docs/hardware-map.md`.
+- **Critério de falha:** exit code `!= 0`, qualquer `FAIL` em periférico obrigatório, qualquer violação de política (`LORA_SX1262`/`GNSS_M10Q`/`MIC_PDM` diferente de `DISABLED_BY_POLICY`), erro de PSRAM ou reset por TWDT/Guru Meditation.
+- **Ação de correção:** se `[PSRAM_DIAG]` falhar, siga o procedimento QSPI vs OCT em `docs/hardware-map.md` (não altere automaticamente). Se algum periférico I2C falhar, valide alimentação AXP2101 (`ALDO3`/`BLDO2`) e endereço I2C antes de tocar em pinagem.
 
 ---
 
-## Teste 5 — IMU BMA423 e Gestos
+## Teste 2 — Display ST7789
 
-**Objetivo:** validar detecção de levantar pulso, virar pulso, duplo toque, inatividade e debounce sem acionar microfone.
-
-**Procedimento:**
-1. Aguarde o relógio entrar em estado `BODY` (tela apagada).
-2. Execute o movimento natural de **levantar o pulso** para olhar a hora.
-3. Repita 10 vezes com pausas de 2 segundos; faça movimentos rápidos consecutivos (< 500 ms) para validar o debounce.
-4. Teste **virar pulso** e **duplo toque** no relógio.
-5. Deixe o relógio imóvel sobre a mesa pelo tempo configurado de inatividade.
-
-**Critérios de aprovação:**
-- Levantar pulso acorda de `BODY -> AWAKE` em >= 8/10 tentativas naturais.
-- Debounce impede disparos duplicados dentro da janela configurada (`YBY_GESTURE_DEBOUNCE_MS`).
-- Log confirma que nenhum gesto ativa o microfone PDM.
-- Inatividade retorna o relógio automaticamente para `BODY` e depois `SLEEP`.
+- **Objetivo:** validar inicialização SPI2, resolução 240x240, cores corretas, contraste da HUD LVGL 9 e controle PWM do backlight.
+- **Pré-condições:** Teste 1 aprovado (`DISPLAY_ST7789 = OK`), monitor serial aberto.
+- **Comando:**
+  - Via BLE (característica Comando de Teste): escrever `test display`
+  - Ou inspecionar visualmente a HUD logo após o boot / via sequência de diagnóstico do botão PWR.
+- **Resultado esperado:**
+  - Serial imprime `[YBY_TEST] NAME=display STATUS=PASS DETAIL=...`.
+  - HUD visível com fundo preto, texto branco/ciano/verde nítido, hora `HH:MM`, bateria, status BLE, status FSM e botões `Status` e `Silenciar` (>= 44 px) sem artefatos ou inversão de cores.
+  - Backlight varia suavemente sem cintilação visível.
+- **Como registrar o resultado:** anotar `[PASS/FAIL]`, colar linha `[YBY_TEST] NAME=display ...` e registrar observação visual de brilho/orientação.
+- **Critério de falha:** tela preta/branca, cores invertidas, imagem deslocada/rotacionada incorretamente ou `STATUS=FAIL`.
+- **Ação de correção:** verificar `ALDO2`/`ALDO3` no AXP2101 e parâmetros de inversão/rotação em `components/yby_hal/src/yby_hal_disp_st7789.c` sem alterar pinos validados.
 
 ---
 
-## Teste 6 — Vibração Háptica DRV2605
+## Teste 3 — Touch FT6336
 
-**Objetivo:** validar pulso háptico de confirmação e respeito ao modo silencioso.
-
-**Procedimento:**
-1. Em modo normal, toque no botão **Status** e verifique feedback tátil curto.
-2. Envie uma notificação de teste via BLE e verifique pulso háptico distinto.
-3. Ative **Silenciar** na HUD e repita a notificação de teste.
-
-**Critérios de aprovação:**
-- Vibração nítida em modo normal.
-- Em modo silencioso, notificações não disparam vibração (ou respeitam estritamente a política silenciosa definida).
-
----
-
-## Teste 7 — RTC PCF8563
-
-**Objetivo:** validar contagem de tempo e persistência após reinicialização.
-
-**Procedimento:**
-1. Ajuste a data/hora (via BLE ou comando de teste).
-2. Reinicie o ESP32-S3 pressionando o botão **RST**.
-3. Leia a hora exibida na HUD e no log de boot.
-
-**Critérios de aprovação:**
-- Hora preservada após reset sem drift anormal (desvio < 2 s durante o ciclo de reset) e `CLKOUT` desabilitado.
+- **Objetivo:** validar leitura de toque no barramento `I2C_NUM_1`, alinhamento com botões `Status` e `Silenciar` e permanência funcional após ciclos `AWAKE -> BODY -> AWAKE`.
+- **Pré-condições:** Teste 2 aprovado (`TOUCH_FT6336 = OK`), monitor serial aberto.
+- **Comando:**
+  - Toque em **Status** (canto inferior esquerdo) e depois em **Silenciar** (canto inferior direito).
+  - Aguarde 15 s (retorno a `BODY`), acorde com clique curto em PWR ou levantar pulso e toque novamente nos dois botões.
+  - Via BLE (característica Comando de Teste): escrever `test touch`.
+- **Resultado esperado:**
+  - Botão **Status** abre o cartão de status e dispara clique háptico; botão **Silenciar** alterna rótulo/cor e modo silencioso.
+  - Toque continua 100% responsivo após sair de `BODY` (comprovando ausência de sleep irreversível no FT6336U).
+  - Serial imprime `[YBY_TEST] NAME=touch STATUS=PASS DETAIL=...`.
+- **Como registrar o resultado:** registrar taxa de acerto (ex.: `10/10 toques`), confirmação pós-`BODY` e linha `[YBY_TEST] NAME=touch ...`.
+- **Critério de falha:** toques ignorados, coordenadas espelhadas/deslocadas, travamento do touch após `BODY`, ou `STATUS=FAIL`.
+- **Ação de correção:** confirmar que nenhum comando de sleep I2C foi enviado ao FT6336U (`yby_hal_touch_ft6336.c`) e verificar `I2C_NUM_1` (GPIO39/40) e `ALDO3`.
 
 ---
 
-## Teste 8 — BLE-first com Xiaomi 12
+## Teste 4 — PMU AXP2101
 
-**Objetivo:** validar advertising, conexão, troca de notificações, confirmação de ação sensível e reconexão após perda de sinal.
-
-**Procedimento:**
-1. No Xiaomi 12, abra um scanner BLE (ex.: nRF Connect) e localize o dispositivo `YBY-Watch`.
-2. Conecte e descubra o serviço GATT YBY (`0xYBY0` / UUID 128-bit definido em `yby_ble.c`).
-3. Leia a característica de Telemetria (bateria, estado FSM, tamanho da fila offline).
-4. Escreva uma notificação na característica de Notificações e confirme exibição na HUD + vibração.
-5. Escreva um pedido de ação sensível (ex.: confirmação MCP) e valide que a HUD exibe 1 pergunta + 1 ação de confirmação e retorna `APPROVED` ou `REJECTED` somente após toque explícito do usuário.
-6. Desconecte o BLE no Xiaomi 12, gere 3 eventos locais (ex.: gestos/status), verifique incremento da fila offline e reconecte o BLE.
-
-**Critérios de aprovação:**
-- Transições corretas `AWAKE -> LINKED -> OFFLINE -> LINKED`.
-- Eventos gerados offline são preservados (inclusive após reboot) e drenados em ordem quando o BLE reconecta.
+- **Objetivo:** validar leitura de tensão/percentual da bateria, detecção de VBUS/carga, limite seguro de corrente `<= 125 mA` e bloqueio dos trilhos proibidos (`ALDO4`, `BLDO1`, `DC3`).
+- **Pré-condições:** Teste 1 aprovado (`PMU_AXP2101 = OK`), bateria LiPo conectada.
+- **Comando:**
+  - Via BLE (característica Comando de Teste): escrever `test battery` e depois `test power`.
+  - Desconecte brevemente o USB-C (se possível via BLE) ou observe transição de `charging` no cartão `Status`.
+- **Resultado esperado:**
+  - Serial imprime `[YBY_TEST] NAME=battery STATUS=PASS DETAIL=...` com `Vbat` entre `3300–4350 mV` e percentual `0–100%`.
+  - Serial imprime `[YBY_TEST] NAME=power STATUS=PASS DETAIL=...` confirmando `ALDO4=0`, `BLDO1=0`, `DC3=0` e `charge_limit<=125mA`.
+- **Como registrar o resultado:** anotar tensão medida (`mV`), percentual (`%`), estado `VBUS`/`charging` e linhas `[YBY_TEST]`.
+- **Critério de falha:** `Vbat` absurdo (`0 mV` ou `> 4400 mV`), qualquer trilho de LoRa (`ALDO4`) ou GNSS (`BLDO1`/`DC3`) ligado (`=1`), ou falha I2C no AXP2101.
+- **Ação de correção:** interromper uso imediatamente se `ALDO4`/`BLDO1`/`DC3` estiver ativo ou carga exceder `125 mA`; revisar registradores em `components/yby_hal/src/yby_hal_pmu_axp2101.c`.
 
 ---
 
-## Teste 9 — Medição de Consumo (Baseline Obrigatória)
+## Teste 5 — IMU BMA423
 
-**Objetivo:** medir corrente real em cada modo antes de qualquer otimização (Regra Crítica #16).
+- **Objetivo:** validar leitura de aceleração nos 3 eixos, detecção de levantar pulso, virar pulso, duplo toque, inatividade e debounce sem ativar microfone PDM.
+- **Pré-condições:** Teste 1 aprovado (`IMU_BMA423 = OK`), monitor serial aberto.
+- **Comando:**
+  - Via BLE (característica Comando de Teste): escrever `test imu`.
+  - Com o relógio no pulso, execute 10 repetições de levantar pulso (a partir de `BODY`), 5 giros de pulso e 5 duplos toques.
+  - Siga o procedimento detalhado em [`docs/gesture-calibration.md`](gesture-calibration.md).
+- **Resultado esperado:**
+  - Serial imprime `[YBY_TEST] NAME=imu STATUS=PASS DETAIL=...` com valores coerentes (~`1000 mg` no eixo da gravidade em repouso).
+  - Levantar pulso acorda de `BODY -> AWAKE` em >= 8/10 tentativas naturais; debounce bloqueia disparos duplicados (< `700 ms`).
+  - Log confirma `(mic stays OFF)` em todos os gestos.
+- **Como registrar o resultado:** anotar eixos em repouso (`x, y, z` em `mg`), taxa de acerto por gesto e eventuais ajustes de limiar em `docs/gesture-calibration.md`.
+- **Critério de falha:** leitura congelada em `0,0,0`, falha I2C, taxa < 8/10 após calibração ou qualquer acionamento de microfone.
+- **Ação de correção:** ajustar constantes `YBY_SENSE_*` em `main/yby_config.h` conforme [`docs/gesture-calibration.md`](gesture-calibration.md); se eixos estiverem invertidos pela montagem física, documentar evidência antes de ajustar sinal em `yby_sense.c`.
 
-**Procedimento:**
-1. Desconecte o cabo USB-C e alimente exclusivamente pela bateria com o PPK2/amperímetro em série.
-2. Meça corrente média durante 60 segundos em cada modo:
-   - `AWAKE` (tela ligada, brilho padrão, BLE advertising)
-   - `LINKED` (tela ligada, BLE conectado ao Xiaomi 12)
-   - `BODY` (tela apagada, BLE advertising lento / idle, IMU ativa)
-   - `SLEEP` (light sleep com wake IMU + botão PWR)
-   - `DEEP_SLEEP` (wake botão PWR / timer)
-3. Registre os números medidos na tabela de baseline em `docs/power-budget.md`.
+---
 
-**Critérios de aprovação:**
-- Todos os 5 modos medidos e documentados com data, tensão da bateria e SHA do firmware.
-- Confirmação de que desligar LoRa (`ALDO4`) e GNSS (`BLDO1`/`DC3`) eliminou consumo residual de RF.
+## Teste 6 — RTC PCF8563
+
+- **Objetivo:** validar leitura/escrita de data/hora, sincronização via BLE e persistência após reinicialização física (`RST`).
+- **Pré-condições:** Teste 1 aprovado (`RTC_PCF8563 = OK`), bateria backup carregada/presente.
+- **Comando:**
+  - Via BLE (característica Sincronização de Hora `79627904-...`): escrever `2026-11-30 22:00:00`.
+  - Via BLE (característica Comando de Teste): escrever `test rtc`.
+  - Pressione o botão físico **RST** e observe a hora exibida no novo boot.
+- **Resultado esperado:**
+  - Serial imprime `[YBY_TEST] NAME=rtc STATUS=PASS DETAIL=...` com a data/hora configurada.
+  - Após pressionar **RST**, a hora é preservada na HUD e no log com desvio < 2 s (excluindo tempo de reset) e `CLKOUT` permanece desabilitado.
+- **Como registrar o resultado:** anotar hora gravada, hora lida após reset e linha `[YBY_TEST] NAME=rtc ...`.
+- **Critério de falha:** hora volta para `2000-01-01 00:00` após reset, bit VL ativo permanentemente ou `STATUS=FAIL`.
+- **Ação de correção:** confirmar habilitação de `VBACKUP` no AXP2101 e integridade da bateria de backup do PCF8563; validar conversão BCD em `yby_hal_rtc_pcf8563.c`.
+
+---
+
+## Teste 7 — Vibração DRV2605
+
+- **Objetivo:** validar acionamento háptico via DRV2605 (`BLDO2` + I2C0 `0x5A`) e respeito estrito ao modo **Silenciar**.
+- **Pré-condições:** Teste 1 aprovado (`HAPTIC_DRV2605 = OK`).
+- **Comando:**
+  - Via BLE (característica Comando de Teste): escrever `test haptic`.
+  - Toque em **Silenciar** na HUD (ativando modo silencioso) e envie uma notificação comum via BLE.
+- **Resultado esperado:**
+  - Pulso tátil perceptível ao executar `test haptic` e linha `[YBY_TEST] NAME=haptic STATUS=PASS DETAIL=...`.
+  - Com modo silencioso ativo, notificações comuns exibem aviso visual sem disparar vibração.
+- **Como registrar o resultado:** anotar percepção tátil (nítida/fraca/ausente), comportamento em modo silencioso e linha `[YBY_TEST] NAME=haptic ...`.
+- **Critério de falha:** ausência de vibração, travamento I2C ou vibração indevida em notificação comum com modo silencioso ativo.
+- **Ação de correção:** confirmar `BLDO2=ON` durante o pulso em `yby_hal_pmu_axp2101.c` e biblioteca ERM (`library 1`) em `yby_hal_haptic_drv2605.c`.
+
+---
+
+## Teste 8 — BLE NimBLE
+
+- **Objetivo:** validar advertising como `YBY-Watch`, conexão com Xiaomi 12, leitura/escrita das 6 características GATT, confirmação MCP explícita, desconexão e reconexão automática.
+- **Pré-condições:** firmware rodando, Xiaomi 12 com nRF Connect (ou cliente YBY) próximo (< 2 m).
+- **Comando:**
+  1. Localize `YBY-Watch` no Xiaomi 12 e conecte.
+  2. Leia a característica **Telemetria** (`79627901-...`).
+  3. Escreva `YBY|Teste BLE OK` em **Notificação** (`79627902-...`).
+  4. Escreva `42:Permitir acao teste?` em **Confirmação MCP** (`79627903-...`) e observe que **nenhuma resposta é enviada até toque explícito em `Sim` ou `Nao`**.
+  5. Escreva `test ble` em **Comando de Teste** (`79627905-...`).
+  6. Desconecte no Xiaomi 12, aguarde 5 s e reconecte.
+- **Resultado esperado:**
+  - Logs estruturados `[BLE_EVENT] TYPE=CONNECT ...` e `[BLE_EVENT] TYPE=DISCONNECT ...`.
+  - Notificação exibida na HUD com botão `OK`.
+  - Confirmação MCP responde `APPROVED:42` ou `REJECTED:42` somente após toque físico do usuário.
+  - Serial imprime `[YBY_TEST] NAME=ble STATUS=PASS DETAIL=...`.
+  - Advertising reinicia automaticamente após desconexão e permite reconexão sem reiniciar o relógio.
+- **Como registrar o resultado:** anotar RSSI aproximado, sucesso das 6 características, comportamento da confirmação MCP e linha `[YBY_TEST] NAME=ble ...`.
+- **Critério de falha:** dispositivo não aparece no scan, falha ao descobrir serviço/características, resposta MCP automática sem toque, ou falha de reconexão.
+- **Ação de correção:** verificar `sdkconfig.defaults` (NimBLE ativo, Wi-Fi desabilitado) e logs de erro de `ble_gap_adv_start` em `components/yby_shell/src/yby_ble.c`.
+
+---
+
+## Teste 9 — Fila Offline
+
+- **Objetivo:** validar enfileiramento persistente em NVS quando desconectado do BLE, sobrevivência a reboot e drenagem ordenada ao reconectar.
+- **Pré-condições:** Teste 8 aprovado, Xiaomi 12 inicialmente desconectado.
+- **Comando:**
+  1. Com BLE desconectado, toque 3 vezes em **Status** para gerar eventos locais na fila offline.
+  2. Verifique incremento do contador `Q:N` na HUD e execute `test offline_queue` (via botão PWR ou após reconectar).
+  3. Pressione **RST** ainda desconectado e verifique que `Q:N` permanece preservado após o reboot.
+  4. Reconecte o Xiaomi 12 (habilite Notify na característica Telemetria / Drenagem `79627906-...`) ou escreva `drain` na característica de drenagem (`79627906-...`).
+- **Resultado esperado:**
+  - Eventos sobrevivem ao reboot na partição NVS `offline`.
+  - Ao reconectar ou acionar drenagem, todos os eventos são entregues em ordem e o contador volta para `Q:0`.
+  - Serial imprime `[YBY_TEST] NAME=offline_queue STATUS=PASS DETAIL=...`.
+- **Como registrar o resultado:** registrar contagem antes/depois do reboot, contagem drenada na reconexão, `dropped_count` e linha `[YBY_TEST] NAME=offline_queue ...`.
+- **Critério de falha:** perda silenciosa de eventos após reboot, falha de drenagem no BLE, ou `dropped_count` sem contabilização explícita em caso de overflow.
+- **Ação de correção:** verificar inicialização da partição `offline` em `partitions.csv` e flush NVS em `components/yby_offline/src/yby_offline.c`.
+
+---
+
+## Teste 10 — Máquina de Estados
+
+- **Objetivo:** validar todas as transições determinísticas da FSM (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`) e retorno automático a `BODY` após timeout de tela.
+- **Pré-condições:** Testes 1, 5 e 8 aprovados.
+- **Comando:**
+  1. Observe boot inicial em `AWAKE`.
+  2. Conecte BLE no Xiaomi 12 -> observe transição `AWAKE -> LINKED`.
+  3. Desconecte BLE -> observe transição `LINKED -> OFFLINE`.
+  4. Não toque na tela por 15 s (`YBY_SCREEN_TIMEOUT_MS`) -> observe transição `OFFLINE -> BODY` (backlight apaga).
+  5. Acorde com botão PWR ou levantar pulso -> observe retorno para `AWAKE`/`OFFLINE`.
+  6. Deixe imóvel sobre a mesa pelo tempo `YBY_SLEEP_TIMEOUT_MS` (ou execute `test state_machine` via BLE/botão).
+- **Resultado esperado:**
+  - Transições registradas claramente no log serial (`FSM transition: ...`) sem resets por TWDT.
+  - Serial imprime `[YBY_TEST] NAME=state_machine STATUS=PASS DETAIL=...`.
+- **Como registrar o resultado:** registrar a sequência observada das transições, tempo real até `BODY` e linha `[YBY_TEST] NAME=state_machine ...`.
+- **Critério de falha:** estado travado sem retorno a `BODY`, transição inválida, travamento de UI ou acionamento de Watchdog.
+- **Ação de correção:** revisar timeouts em `main/yby_config.h` e tratamento de eventos em `components/yby_shell/src/yby_shell.c`.
+
+---
+
+## Teste 11 — Consumo por Modo
+
+- **Objetivo:** medir corrente média e pico reais nos estados `AWAKE`, `BODY`, `LINKED`, `OFFLINE` e `SLEEP` antes de qualquer otimização (Regra Crítica #12).
+- **Pré-condições:** Testes 1, 4, 8 e 10 aprovados; instrumento de medição (Medidor USB, PPK2 ou Multímetro) pronto conforme [`docs/power-budget.md`](power-budget.md).
+- **Comando:**
+  - Execute `test power` antes da medição para confirmar `ALDO4=0`, `BLDO1=0`, `DC3=0`.
+  - Meça cada modo por pelo menos 60 s seguindo os procedimentos de [`docs/power-budget.md`](power-budget.md).
+- **Resultado esperado:**
+  - Todos os 5 modos (`AWAKE`, `BODY`, `LINKED`, `OFFLINE`, `SLEEP`) medidos com valores reais (sem estimativas inventadas).
+  - Linha `[YBY_TEST] NAME=power STATUS=PASS DETAIL=...` registrada junto com os números.
+- **Como registrar o resultado:** preencher a tabela de medições reais em [`docs/power-budget.md`](power-budget.md) com corrente média, corrente pico, duração, tensão da bateria e observações.
+- **Critério de falha:** consumo anormalmente alto em `BODY`/`SLEEP` (indicando trilho LoRa/GNSS ativo, fuga em GPIO ou ausência de apagamento do backlight).
+- **Ação de correção:** verificar `ALDO2`, `ALDO4`, `BLDO1`, `DC3` e isolamento de GPIOs em `components/yby_hal/src/yby_hal.c`; não otimizar cegamente sem repetir a medição após cada ajuste.
