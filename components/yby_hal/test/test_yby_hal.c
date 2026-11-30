@@ -35,8 +35,8 @@ TEST_CASE("yby_hal wakeup mask exposes only valid RTC wake GPIOs", "[yby_hal][po
     uint64_t mask_pwr = yby_hal_get_wakeup_pin_mask(false, true);
     uint64_t mask_both = yby_hal_get_wakeup_pin_mask(true, true);
 
-    TEST_ASSERT_EQUAL_UINT64(0ULL, mask_none);
-    TEST_ASSERT_NOT_EQUAL_UINT64(0ULL, mask_imu);
-    TEST_ASSERT_NOT_EQUAL_UINT64(0ULL, mask_pwr);
-    TEST_ASSERT_EQUAL_UINT64(mask_imu | mask_pwr, mask_both);
+    TEST_ASSERT_TRUE(mask_none == 0ULL);
+    TEST_ASSERT_TRUE(mask_imu != 0ULL);
+    TEST_ASSERT_TRUE(mask_pwr != 0ULL);
+    TEST_ASSERT_TRUE(mask_both == (mask_imu | mask_pwr));
 }

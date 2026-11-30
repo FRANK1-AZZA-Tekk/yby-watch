@@ -38,5 +38,5 @@ TEST_CASE("yby_sense rejects null config and updates thresholds cleanly", "[yby_
     };
     TEST_ASSERT_EQUAL(ESP_OK, yby_sense_init(&cfg));
     TEST_ASSERT_EQUAL(ESP_OK, yby_sense_update_config(&cfg));
-    TEST_ASSERT_GREATER_OR_EQUAL_INT64(0, yby_sense_get_last_motion_ms());
+    TEST_ASSERT_TRUE(yby_sense_get_last_motion_ms() >= 0);
 }
