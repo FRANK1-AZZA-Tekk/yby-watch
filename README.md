@@ -4,7 +4,7 @@ Firmware ESP-IDF modular, seguro, eficiente e testável para o **LilyGO T-Watch 
 
 Este repositório contém exclusivamente o firmware do relógio. O cérebro do ecossistema YBY (memória, agentes, LLM, roteador de IA e ferramentas MCP) permanece em repositório separado (`yby-core`).
 
-> **Estado atual (Fase P0.2 — Hardening, Observabilidade, Segurança BLE e CI):** firmware endurecido e compilado para **validação física inicial em bancada**. Nenhum periférico é considerado validado em hardware real até captura de log físico e preenchimento de [`docs/bench-tests.md`](docs/bench-tests.md).
+> **Estado atual (Fase P0.2 — Hardening, Design Before Flash e Preparação Completa):** firmware endurecido com Design System monocromático Nothing-inspired (11 telas, 7 padrões hápticos, BLE seguro, Safe Mode, telemetria estruturada e suites Unity por componente) pronto para o **primeiro flash em bancada**. Nenhum periférico é considerado validado em hardware real até captura de log físico e preenchimento de [`docs/bench-tests.md`](docs/bench-tests.md).
 
 ---
 
@@ -29,17 +29,14 @@ O relógio **não** compete com o PC, **não** executa ASR/LLM/TTS, **não** man
 1. Boot determinístico com `[BOOT_INFO]` (versão, motivo do reset, contador persistente de resets em NVS, política de rádios, modo `NORMAL`/`SAFE_MODE`), diagnóstico de PSRAM (`[PSRAM_DIAG]`) e diagnóstico completo dos 10 periféricos (`[BOOT_DIAG]`: `OK`, `FAIL`, `UNAVAILABLE`, `DISABLED_BY_POLICY`).
 2. **Safe Mode** por periférico: falhas em Display, BLE, IMU ou PMU não travam o relógio nem disparam Watchdog — o firmware degrada de forma controlada, vibra padrão de erro e mantém logs + wake por botão PWR.
 3. **Telemetria estruturada** (`components/yby_telemetry`): logs padronizados `[YBY_METRIC]`, `[YBY_EVENT]` e `[YBY_ERROR]` para bateria, estado da FSM, BLE, gestos, fila offline, erros por componente, tempo de boot, tempo de sessão e tempo de tela ativa.
-4. Display IPS ST7789V3 (240x240) com **LVGL 9** e HUD básica de alto contraste:
-   - Hora (RTC PCF8563)
-   - Bateria (PMU AXP2101)
-   - Status BLE
-   - Status do sistema (estado da FSM)
-   - Botão **Status** (alvo >= 44 px)
-   - Botão **Silenciar** (alvo >= 44 px)
+4. Display IPS ST7789V3 (240x240) com **LVGL 9** e **Design System YBY Nothing-inspired** ([`docs/design-system.md`](docs/design-system.md)):
+   - Paleta estritamente monocromática + vermelho `#FF3B30` apenas para erro/crítico (`#000000`, `#FFFFFF`, `#8A8F98`, `#3A3F46`, `#1A1D21`, `#FF3B30`).
+   - 3 camadas tipográficas: Display dot-matrix `5x7` leve (hora `HH:MM`, logo `YBY`, foco `MM:SS`), Body sans geométrica (`Montserrat 14/16`) e Metadata mono uppercase (`UNSCII 8`).
+   - **11 telas obrigatórias** flat sem menus profundos: Boot, Home, Status, Notification, Confirmation, Error, Offline, Focus, Voice Overlay (contrato passivo, sem microfone/ASR), Safe Mode e Diagnostic.
 5. Touch capacitivo FT6336U em barramento I2C dedicado (sem sleep irreversível).
 6. PMU AXP2101 com leitura de bateria, limite seguro de carga (`<= 125 mA`) e desligamento explícito de LoRa (`ALDO4`) e GNSS (`BLDO1` + `DC3`).
 7. IMU BMA423 com gesto de levantar pulso, virar pulso, duplo toque, detecção de inatividade/sono e limiares configuráveis em `main/yby_config.h`.
-8. Vibração háptica via DRV2605 (incluindo padrão distinto de erro para Safe Mode).
+8. **7 padrões hápticos consistentes** no sequenciador hardware do DRV2605 (click curto, 2 pulsos curtos, 3 pulsos fortes, pulso longo suave, pulso longo forte, pulso descendente de foco e padrão de identidade YBY no boot).
 9. Relógio de tempo real PCF8563.
 10. Canal **BLE-first endurecido** (`YBY-Watch`, NimBLE GATT) com **LE Secure Connections**, **bonding persistente em NVS**, **Privacy/RPA**, **pareamento apenas por ação física com timeout (60 s)** e 6 características separadas (telemetria, notificação, diagnóstico, confirmação MCP explícita, sincronização de hora e drenagem offline).
 11. Modo de diagnóstico serial seguro (`[YBY_TEST]`) controlável por BLE autenticado ou sequência do botão físico PWR.
@@ -330,6 +327,7 @@ yby-watch/
 
 ## Documentação
 
+- [Design System Nothing-Inspired, 11 Telas e Hápticos](docs/design-system.md)
 - [Mapa de Hardware, Pinos e PSRAM](docs/hardware-map.md)
 - [Checklist de Testes de Bancada](docs/bench-tests.md)
 - [Calibração de Gestos BMA423](docs/gesture-calibration.md)
