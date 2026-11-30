@@ -16,6 +16,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/portmacro.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 
@@ -29,6 +30,10 @@ static const char *TAG = "yby_shell";
 #define YBY_PWR_MULTI_SETTLE_MS     650LL
 #define YBY_PWR_PAIR_CLICK_COUNT    2U
 #define YBY_PWR_DIAG_CLICK_COUNT    3U
+#define YBY_MCP_CONFIRM_TIMEOUT_MS  30000LL
+
+/* Protects state read across nimble_host_task and shell_task */
+static portMUX_TYPE s_shell_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static yby_shell_config_t s_cfg = {0};
 static yby_hal_diag_report_t s_boot_diag = {0};
@@ -40,6 +45,9 @@ static bool s_silent_mode = false;
 static bool s_ble_linked = false;
 static bool s_focus_active = false;
 static uint32_t s_focus_remaining_sec = 0;
+static bool s_pending_confirm_active = false;
+static uint32_t s_pending_confirm_id = 0;
+static int64_t s_pending_confirm_deadline_ms = 0;
 static char s_last_sync_hhmm[16] = "--:--";
 static yby_ui_diag_t s_diag_ui = {0};
 static int64_t s_last_activity_ms = 0;
@@ -76,7 +84,9 @@ static void transition_state(yby_state_t next)
 
     ESP_LOGI(TAG, "FSM transition: %s -> %s",
              yby_shell_state_str(s_state), yby_shell_state_str(next));
+    portENTER_CRITICAL(&s_shell_mux);
     s_state = next;
+    portEXIT_CRITICAL(&s_shell_mux);
     yby_telemetry_metric_str("state", yby_shell_state_str(next));
 
     switch (next) {
@@ -158,13 +168,20 @@ static void format_telemetry_json(char *out_buf, size_t max_len, void *ctx)
     yby_offline_stats_t qst = {0};
     yby_offline_get_stats(&qst);
 
+    yby_state_t st_snap;
+    bool silent_snap;
+    portENTER_CRITICAL(&s_shell_mux);
+    st_snap = s_state;
+    silent_snap = s_silent_mode;
+    portEXIT_CRITICAL(&s_shell_mux);
+
     snprintf(out_buf, max_len,
              "{\"st\":\"%s\",\"bat\":%u,\"mv\":%u,\"chg\":%d,\"sil\":%d,\"q\":%u,\"drop\":%lu,\"lora\":0,\"gnss\":0}",
-             yby_shell_state_str(s_state),
+             yby_shell_state_str(st_snap),
              (unsigned)pwr.battery_pct,
              (unsigned)pwr.battery_mv,
              pwr.charging ? 1 : 0,
-             s_silent_mode ? 1 : 0,
+             silent_snap ? 1 : 0,
              (unsigned)qst.count,
              (unsigned long)qst.dropped_count);
 }
@@ -190,7 +207,7 @@ static esp_err_t offline_ble_tx(const yby_offline_event_t *evt, void *ctx)
 
 static void sync_offline_queue_if_linked(void)
 {
-    if (!s_ble_linked) {
+    if (!s_ble_linked || !yby_ble_is_offline_drain_subscribed()) {
         return;
     }
     size_t sent = 0;
@@ -211,6 +228,28 @@ static void sync_offline_queue_if_linked(void)
         }
         ESP_LOGI(TAG, "Synchronized %u offline event(s) over BLE (remaining=%u)",
                  (unsigned)sent, (unsigned)qst.count);
+    }
+}
+
+static void cancel_pending_confirm(const char *reason, bool notify_peer)
+{
+    bool active = false;
+    uint32_t req_id = 0;
+    portENTER_CRITICAL(&s_shell_mux);
+    active = s_pending_confirm_active;
+    req_id = s_pending_confirm_id;
+    s_pending_confirm_active = false;
+    s_pending_confirm_id = 0;
+    s_pending_confirm_deadline_ms = 0;
+    portEXIT_CRITICAL(&s_shell_mux);
+
+    if (!active) {
+        return;
+    }
+    ESP_LOGW(TAG, "Sensitive MCP action id=%lu auto-REJECTED (reason=%s)",
+             (unsigned long)req_id, reason ? reason : "cancelled");
+    if (notify_peer && s_ble_linked) {
+        yby_ble_notify_confirm_reply(req_id, false);
     }
 }
 
@@ -295,23 +334,18 @@ static void handle_status_button(void)
 
 static void handle_time_sync(const char *iso)
 {
-    unsigned y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
-    if (sscanf(iso, "%u-%u-%u %u:%u:%u", &y, &mo, &d, &h, &mi, &s) == 6) {
-        yby_rtc_time_t t = {
-            .year = (uint16_t)y,
-            .month = (uint8_t)mo,
-            .day = (uint8_t)d,
-            .weekday = 0,
-            .hour = (uint8_t)h,
-            .minute = (uint8_t)mi,
-            .second = (uint8_t)s,
-            .valid = true,
-        };
-        if (yby_hal_rtc_set_time(&t) == ESP_OK) {
-            ESP_LOGI(TAG, "RTC synced via BLE: %04u-%02u-%02u %02u:%02u:%02u",
-                     y, mo, d, h, mi, s);
-            refresh_hud();
-        }
+    yby_rtc_time_t t = {0};
+    if (!yby_ble_parse_iso_datetime(iso, &t)) {
+        ESP_LOGW(TAG, "Rejected invalid BLE time sync payload");
+        yby_telemetry_error("rtc", "TIMESYNC_INVALID", "invalid_datetime_range");
+        return;
+    }
+    if (yby_hal_rtc_set_time(&t) == ESP_OK) {
+        ESP_LOGI(TAG, "RTC synced via BLE: %04u-%02u-%02u %02u:%02u:%02u (wday=%u)",
+                 (unsigned)t.year, (unsigned)t.month, (unsigned)t.day,
+                 (unsigned)t.hour, (unsigned)t.minute, (unsigned)t.second,
+                 (unsigned)t.weekday);
+        refresh_hud();
     }
 }
 
@@ -453,11 +487,30 @@ static void ble_on_test_cmd(const char *cmd, void *ctx)
     yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
 }
 
+static bool ble_is_confirm_busy(void *ctx)
+{
+    (void)ctx;
+    bool busy;
+    portENTER_CRITICAL(&s_shell_mux);
+    busy = s_pending_confirm_active;
+    portEXIT_CRITICAL(&s_shell_mux);
+    return busy;
+}
+
 static void ble_on_offline_drain_req(void *ctx)
 {
     (void)ctx;
     yby_shell_event_t evt = {.type = YBY_EVT_BLE_OFFLINE_DRAIN};
     yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void ble_on_offline_drain_subscribed(bool subscribed, void *ctx)
+{
+    (void)ctx;
+    if (subscribed) {
+        yby_shell_event_t evt = {.type = YBY_EVT_BLE_OFFLINE_DRAIN};
+        yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+    }
 }
 
 static void ble_on_pairing_passkey(uint32_t passkey, void *ctx)
@@ -496,17 +549,21 @@ static void process_event(const yby_shell_event_t *evt)
                 wake_to_active_session();
                 play_haptic_if_allowed(YBY_HAPTIC_CLICK, false);
             } else if (g == YBY_GESTURE_WRIST_TWIST) {
-                if (s_state == YBY_STATE_AWAKE || s_state == YBY_STATE_LINKED ||
-                    s_state == YBY_STATE_OFFLINE) {
+                /* Do not silently dismiss an active MCP confirmation prompt on wrist twist */
+                if (!s_pending_confirm_active &&
+                    (s_state == YBY_STATE_AWAKE || s_state == YBY_STATE_LINKED ||
+                     s_state == YBY_STATE_OFFLINE)) {
                     yby_ui_return_home();
                     s_last_activity_ms = now_ms();
                 }
             } else if (g == YBY_GESTURE_INACTIVITY) {
                 if (s_state != YBY_STATE_BODY && s_state != YBY_STATE_SLEEP) {
+                    cancel_pending_confirm("inactivity", true);
                     yby_ui_return_home();
                     transition_state(YBY_STATE_BODY);
                 }
             } else if (g == YBY_GESTURE_SLEEP_DETECTED) {
+                cancel_pending_confirm("sleep", true);
                 yby_ui_return_home();
                 yby_offline_flush_nvs();
                 transition_state(YBY_STATE_SLEEP);
@@ -535,7 +592,9 @@ static void process_event(const yby_shell_event_t *evt)
                 play_haptic_if_allowed(YBY_HAPTIC_CLICK, true);
                 handle_status_button();
             } else if (act == YBY_UI_ACTION_TOGGLE_SILENT) {
+                portENTER_CRITICAL(&s_shell_mux);
                 s_silent_mode = !s_silent_mode;
+                portEXIT_CRITICAL(&s_shell_mux);
                 play_haptic_if_allowed(s_silent_mode ? YBY_HAPTIC_FOCUS : YBY_HAPTIC_CLICK, true);
                 ESP_LOGI(TAG, "Silent mode: %s", s_silent_mode ? "ON" : "OFF");
                 refresh_hud();
@@ -564,9 +623,9 @@ static void process_event(const yby_shell_event_t *evt)
                     sync_offline_queue_if_linked();
                     yby_ui_return_home();
                 } else {
-                    uint32_t win_ms = s_cfg.ble_pairing_window_ms ? s_cfg.ble_pairing_window_ms : 60000U;
-                    if (yby_ble_open_pairing_window(win_ms) == ESP_OK) {
-                        yby_ui_return_home();
+                    /* Preserve physical pairing policy (2x PWR): only restart ADV for bonded reconnect */
+                    if (yby_ble_restart_advertising() == ESP_OK) {
+                        yby_ui_show_status_card("Reconectando BLE...\nNovo par: 2x PWR");
                     } else {
                         show_offline_screen();
                     }
@@ -580,6 +639,7 @@ static void process_event(const yby_shell_event_t *evt)
             } else if (act == YBY_UI_ACTION_ERROR_REBOOT ||
                        act == YBY_UI_ACTION_SAFE_MODE_REBOOT) {
                 play_haptic_if_allowed(YBY_HAPTIC_CLICK, true);
+                cancel_pending_confirm("reboot", false);
                 yby_offline_flush_nvs();
                 ESP_LOGW(TAG, "User requested reboot from UI (%d)", (int)act);
                 vTaskDelay(pdMS_TO_TICKS(100));
@@ -587,16 +647,39 @@ static void process_event(const yby_shell_event_t *evt)
             } else if (act == YBY_UI_ACTION_CONFIRM_APPROVE ||
                        act == YBY_UI_ACTION_CONFIRM_REJECT) {
                 bool approved = (act == YBY_UI_ACTION_CONFIRM_APPROVE);
+                bool valid_pending = false;
+                portENTER_CRITICAL(&s_shell_mux);
+                if (s_pending_confirm_active && evt->id == s_pending_confirm_id) {
+                    valid_pending = true;
+                    s_pending_confirm_active = false;
+                    s_pending_confirm_id = 0;
+                    s_pending_confirm_deadline_ms = 0;
+                }
+                portEXIT_CRITICAL(&s_shell_mux);
+
+                if (!valid_pending) {
+                    ESP_LOGW(TAG, "Ignoring stale MCP confirmation reply id=%lu",
+                             (unsigned long)evt->id);
+                    refresh_hud();
+                    break;
+                }
+
                 play_haptic_if_allowed(approved ? YBY_HAPTIC_ACTION_DONE : YBY_HAPTIC_CLICK, true);
-                ESP_LOGI(TAG, "Sensitive MCP action id=%lu %s by user",
-                         (unsigned long)evt->id, approved ? "APPROVED" : "REJECTED");
                 if (s_ble_linked) {
+                    ESP_LOGI(TAG, "Sensitive MCP action id=%lu %s by user",
+                             (unsigned long)evt->id, approved ? "APPROVED" : "REJECTED");
                     yby_ble_notify_confirm_reply(evt->id, approved);
                 } else {
-                    char payload[32];
-                    snprintf(payload, sizeof(payload), "%s:%lu",
-                             approved ? "APPROVED" : "REJECTED", (unsigned long)evt->id);
-                    yby_offline_enqueue(YBY_OFFLINE_EVT_CONFIRM_REPLY, payload);
+                    /* Fail-safe: NEVER enqueue APPROVED offline (stale replay risk) */
+                    ESP_LOGW(TAG, "BLE offline during MCP reply id=%lu; %s NOT approved",
+                             (unsigned long)evt->id, approved ? "approval aborted" : "rejected");
+                    if (!approved) {
+                        char payload[32];
+                        snprintf(payload, sizeof(payload), "REJECTED:%lu", (unsigned long)evt->id);
+                        yby_offline_enqueue(YBY_OFFLINE_EVT_CONFIRM_REPLY, payload);
+                    } else {
+                        yby_ui_show_status_card("BLE desconectado\nAprovacao cancelada");
+                    }
                 }
                 refresh_hud();
             }
@@ -607,7 +690,7 @@ static void process_event(const yby_shell_event_t *evt)
             s_ble_linked = true;
             s_last_activity_ms = now_ms();
             yby_telemetry_metric_int("ble_connected", 1, NULL);
-            yby_telemetry_event("ble", "connected", NULL);
+            yby_telemetry_event("ble", "connected", "auth_sc_mitm");
             if (s_state != YBY_STATE_BODY && s_state != YBY_STATE_SLEEP) {
                 transition_state(YBY_STATE_LINKED);
             }
@@ -617,6 +700,10 @@ static void process_event(const yby_shell_event_t *evt)
 
         case YBY_EVT_BLE_DISCONNECTED:
             s_ble_linked = false;
+            if (s_pending_confirm_active) {
+                cancel_pending_confirm("ble_disconnected", false);
+                yby_ui_return_home();
+            }
             yby_telemetry_metric_int("ble_connected", 0, NULL);
             yby_telemetry_event("ble", "disconnected", NULL);
             if (s_state == YBY_STATE_LINKED) {
@@ -626,17 +713,54 @@ static void process_event(const yby_shell_event_t *evt)
             break;
 
         case YBY_EVT_BLE_NOTIFICATION:
+            if (s_pending_confirm_active) {
+                /* Do not clobber an active security confirmation screen */
+                ESP_LOGW(TAG, "Deferring BLE notification while MCP confirmation is active");
+                break;
+            }
             wake_to_active_session();
             yby_ui_show_notification(evt->title, evt->text);
             play_haptic_if_allowed(YBY_HAPTIC_DOUBLE_CLICK, false);
             break;
 
-        case YBY_EVT_BLE_CONFIRM_REQ:
+        case YBY_EVT_BLE_CONFIRM_REQ: {
             /* Never auto-execute sensitive actions: explicit user tap required */
+            bool already_pending = false;
+            portENTER_CRITICAL(&s_shell_mux);
+            already_pending = s_pending_confirm_active;
+            if (!already_pending) {
+                s_pending_confirm_active = true;
+                s_pending_confirm_id = evt->id;
+                s_pending_confirm_deadline_ms = now_ms() + YBY_MCP_CONFIRM_TIMEOUT_MS;
+            }
+            portEXIT_CRITICAL(&s_shell_mux);
+
+            if (already_pending) {
+                ESP_LOGW(TAG, "Rejecting concurrent MCP confirm id=%lu (busy)",
+                         (unsigned long)evt->id);
+                if (s_ble_linked) {
+                    yby_ble_notify_confirm_reply(evt->id, false);
+                }
+                break;
+            }
+
             wake_to_active_session();
-            yby_ui_show_confirmation(evt->id, evt->text);
+            char raw_buf[88];
+            snprintf(raw_buf, sizeof(raw_buf), "%lu:%s", (unsigned long)evt->id, evt->text);
+            yby_ui_confirm_t c = {0};
+            c.request_id = evt->id;
+            uint32_t parsed_id = 0;
+            if (yby_ble_parse_confirm_payload(raw_buf, &parsed_id,
+                                              c.action, sizeof(c.action),
+                                              c.target, sizeof(c.target),
+                                              c.params, sizeof(c.params))) {
+                yby_ui_show_confirmation_ex(&c);
+            } else {
+                yby_ui_show_confirmation(evt->id, evt->text);
+            }
             play_haptic_if_allowed(YBY_HAPTIC_DOUBLE_CLICK, true);
             break;
+        }
 
         case YBY_EVT_BLE_TIME_SYNC:
             handle_time_sync(evt->text);
@@ -674,6 +798,8 @@ static void process_event(const yby_shell_event_t *evt)
             yby_telemetry_metric_int("ble_bonded", bonded ? 1 : 0, NULL);
             if (open) {
                 yby_telemetry_event("ble", "pairing_window_open", NULL);
+                wake_to_active_session();
+                yby_ui_show_status_card("Pareamento BLE\nJanela aberta (60s)\nConecte no app");
             } else if (bonded && evt->code == 0) {
                 yby_telemetry_event("ble", "bonded", "nvs_persisted");
                 play_haptic_if_allowed(YBY_HAPTIC_ACTION_DONE, true);
@@ -742,18 +868,31 @@ static void shell_task(void *arg)
                 }
             }
 
+            if (s_pending_confirm_active && now >= s_pending_confirm_deadline_ms) {
+                cancel_pending_confirm("timeout", true);
+                play_haptic_if_allowed(YBY_HAPTIC_ERROR, true);
+                yby_ui_return_home();
+                s_last_activity_ms = now;
+            }
+
             if (s_ble_linked && s_cfg.ble_conn_timeout_ms > 0) {
                 int64_t last_ble = yby_ble_get_last_activity_ms();
                 if (last_ble > 0 && (now - last_ble) >= (int64_t)s_cfg.ble_conn_timeout_ms) {
+                    cancel_pending_confirm("ble_idle_timeout", true);
                     yby_ble_disconnect_timeout();
                     yby_ui_return_home();
                     transition_state(YBY_STATE_BODY);
                 }
             }
 
+            yby_ble_sec_info_t ble_sec = {0};
+            yby_ble_get_sec_info(&ble_sec);
+
             if ((s_state == YBY_STATE_AWAKE || s_state == YBY_STATE_LINKED ||
                  s_state == YBY_STATE_OFFLINE) &&
                 !s_focus_active &&
+                !s_pending_confirm_active &&
+                !ble_sec.pairing_open &&
                 yby_ui_active_screen() != YBY_UI_SCREEN_SAFE_MODE &&
                 (now - s_last_activity_ms) >= (int64_t)s_cfg.screen_timeout_ms) {
                 yby_ui_return_home();
@@ -816,9 +955,11 @@ esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
         .on_disconnected = ble_on_disconnected,
         .on_notification = ble_on_notification,
         .on_confirm_request = ble_on_confirm_req,
+        .is_confirm_busy = ble_is_confirm_busy,
         .on_time_sync = ble_on_time_sync,
         .on_test_command = ble_on_test_cmd,
         .on_offline_drain_request = ble_on_offline_drain_req,
+        .on_offline_drain_subscribed = ble_on_offline_drain_subscribed,
         .on_pairing_passkey = ble_on_pairing_passkey,
         .on_pairing_state = ble_on_pairing_state,
         .on_error = ble_on_error,
@@ -872,7 +1013,9 @@ esp_err_t yby_shell_start_focus(uint32_t duration_sec)
     }
     s_focus_active = true;
     s_focus_remaining_sec = duration_sec;
+    portENTER_CRITICAL(&s_shell_mux);
     s_silent_mode = true;
+    portEXIT_CRITICAL(&s_shell_mux);
     s_last_activity_ms = now_ms();
     play_haptic_if_allowed(YBY_HAPTIC_FOCUS, true);
 
@@ -886,7 +1029,11 @@ esp_err_t yby_shell_start_focus(uint32_t duration_sec)
 
 yby_state_t yby_shell_get_state(void)
 {
-    return s_state;
+    yby_state_t st;
+    portENTER_CRITICAL(&s_shell_mux);
+    st = s_state;
+    portEXIT_CRITICAL(&s_shell_mux);
+    return st;
 }
 
 const char *yby_shell_state_str(yby_state_t state)

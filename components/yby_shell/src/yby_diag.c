@@ -160,16 +160,18 @@ static bool test_ble(char *out, size_t out_len)
     yby_ble_sec_info_t sec = {0};
     yby_ble_get_sec_info(&sec);
 
-    bool pass = !safe.ble_failed && sec.sc_enabled;
-    char detail[128];
+    bool pass = !safe.ble_failed && sec.sc_enabled && sec.rpa_enabled;
+    char detail[144];
     snprintf(detail, sizeof(detail),
-             "dev=YBY-Watch linked=%d sc=%d enc=%d bond=%d rpa=%d pairing_open=%d wifi=OFF",
+             "dev=YBY-Watch linked=%d sc=%d enc=%d auth=%d bond=%d rpa=%d sub=%d mtu=%u wifi=OFF",
              sec.connected ? 1 : 0,
              sec.sc_enabled ? 1 : 0,
              sec.encrypted ? 1 : 0,
+             sec.authenticated ? 1 : 0,
              sec.bonded ? 1 : 0,
              sec.rpa_enabled ? 1 : 0,
-             sec.pairing_open ? 1 : 0);
+             sec.offline_drain_subscribed ? 1 : 0,
+             (unsigned)sec.att_mtu);
     emit_test_result("ble", pass, detail, out, out_len);
     return pass;
 }
