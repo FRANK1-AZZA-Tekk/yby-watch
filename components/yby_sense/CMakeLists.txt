@@ -1,0 +1,10 @@
+idf_component_register(
+    SRCS
+        "src/yby_sense.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        yby_hal
+        esp_timer
+        log
+)
