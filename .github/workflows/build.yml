@@ -32,7 +32,7 @@ jobs:
 
       - name: Verify HAL GPIO isolation
         run: |
-          if grep -rnE '\bgpio_(config|set_level|get_level|set_direction|install_isr_service|isr_handler_add)\b' main/ components/yby_power/ components/yby_sense/ components/yby_shell/ components/yby_offline/; then
+          if grep -rnE '\bgpio_(config|set_level|get_level|set_direction|install_isr_service|isr_handler_add)\b' main/ components/yby_power/ components/yby_sense/ components/yby_shell/ components/yby_offline/ components/yby_ui/ components/yby_telemetry/; then
             echo "ERROR: Direct gpio_* call found outside components/yby_hal/"
             exit 1
           fi
