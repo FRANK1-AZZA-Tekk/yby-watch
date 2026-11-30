@@ -81,7 +81,7 @@ static bool test_touch(char *out, size_t out_len)
     esp_err_t read_err = yby_hal_touch_read(&pt);
     bool pass = (st == YBY_HAL_OK && read_err == ESP_OK);
 
-    char detail[96];
+    char detail[128];
     snprintf(detail, sizeof(detail), "%s pressed=%d x=%u y=%u",
              diag_detail, pt.pressed ? 1 : 0, (unsigned)pt.x, (unsigned)pt.y);
     emit_test_result("touch", pass, detail, out, out_len);
@@ -96,7 +96,7 @@ static bool test_imu(char *out, size_t out_len)
     esp_err_t read_err = yby_hal_imu_read_accel(&sample);
     bool pass = (st == YBY_HAL_OK && read_err == ESP_OK);
 
-    char detail[96];
+    char detail[128];
     snprintf(detail, sizeof(detail), "%s accel=(%d,%d,%d)mg mic=OFF",
              diag_detail, (int)sample.x_mg, (int)sample.y_mg, (int)sample.z_mg);
     emit_test_result("imu", pass, detail, out, out_len);
@@ -127,7 +127,7 @@ static bool test_haptic(char *out, size_t out_len)
     esp_err_t play_err = (st == YBY_HAL_OK) ? yby_hal_haptic_play(YBY_HAPTIC_CLICK) : ESP_FAIL;
     bool pass = (st == YBY_HAL_OK && play_err == ESP_OK);
 
-    char detail[96];
+    char detail[128];
     snprintf(detail, sizeof(detail), "%s pulse=%s", diag_detail,
              (play_err == ESP_OK) ? "sent" : esp_err_to_name(play_err));
     emit_test_result("haptic", pass, detail, out, out_len);

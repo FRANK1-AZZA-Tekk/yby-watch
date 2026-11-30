@@ -34,8 +34,10 @@ python3 -m esptool --chip esp32s3 -p <PORTA_SERIAL> -b 460800 \
   --flash_mode dio --flash_size 16MB --flash_freq 80m \
   0x0 bootloader.bin \
   0x8000 partition-table.bin \
-  0x10000 yby-watch.bin
+  0x30000 yby-watch.bin
 ```
+
+*(O offset `0x30000` corresponde à partição `factory` definida em `partitions.csv`. Alternativamente, no diretório com os arquivos do artifact, execute `python3 -m esptool --chip esp32s3 -p <PORTA_SERIAL> -b 460800 write_flash "@flash_args"`.)*
 
 Se o relógio não entrar em modo download automaticamente:
 1. Conecte o cabo USB-C de dados.
