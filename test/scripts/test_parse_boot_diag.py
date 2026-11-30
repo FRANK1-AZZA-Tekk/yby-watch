@@ -15,6 +15,7 @@ import parse_boot_diag  # noqa: E402
 
 SAMPLE_PASS_LOG = """\
 I (320) yby_boot: [PSRAM_DIAG] enabled=yes mode=QSPI detected_bytes=8388608 status=OK
+I (405) yby_boot: [BOOT_INFO] fw_version=0.1.0-alpha reset_reason=POWERON reset_count=3 lora=OFF gnss=OFF wifi=OFF mic_cont=OFF boot_mode=NORMAL
 I (410) yby_boot: [BOOT_DIAG] PMU_AXP2101    | OK                 | AXP2101 chip_id=0x4A Vbat=3920mV
 I (415) yby_boot: [BOOT_DIAG] DISPLAY_ST7789 | OK                 | ST7789V3 240x240 SPI2+LEDC ready
 I (420) yby_boot: [BOOT_DIAG] TOUCH_FT6336   | OK                 | FT6336U I2C1(0x38) chip_id=0x64
@@ -47,6 +48,21 @@ class ParseBootDiagTests(unittest.TestCase):
             self.assertEqual(data["summary"]["counts"]["OK"], 7)
             self.assertEqual(data["summary"]["counts"]["DISABLED_BY_POLICY"], 3)
             self.assertEqual(len(data["psram_diag"]), 1)
+            self.assertEqual(data["boot_info"]["fw_version"], "0.1.0-alpha")
+            self.assertEqual(data["boot_info"]["reset_reason"], "POWERON")
+            self.assertEqual(data["boot_info"]["reset_count"], "3")
+            self.assertEqual(data["boot_info"]["boot_mode"], "NORMAL")
+
+    def test_boot_info_safe_mode_and_policy_violation(self) -> None:
+        safe_log = SAMPLE_PASS_LOG.replace("boot_mode=NORMAL", "boot_mode=SAFE_MODE")
+        report = parse_boot_diag.parse_boot_log(safe_log.splitlines(), "test")
+        self.assertEqual(report["boot_info"]["boot_mode"], "SAFE_MODE")
+        self.assertTrue(any("SAFE_MODE" in w for w in report["warnings"]))
+
+        bad_wifi_log = SAMPLE_PASS_LOG.replace("wifi=OFF", "wifi=ON")
+        report_wifi = parse_boot_diag.parse_boot_log(bad_wifi_log.splitlines(), "test")
+        self.assertFalse(report_wifi["passed"])
+        self.assertTrue(any("wifi" in e for e in report_wifi["errors"]))
 
     def test_mandatory_fail_blocks_pass(self) -> None:
         bad_log = SAMPLE_PASS_LOG.replace(

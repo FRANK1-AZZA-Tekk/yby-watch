@@ -15,6 +15,8 @@ DIAG_RE = re.compile(
     r"\[BOOT_DIAG\]\s+([A-Z0-9_]+)\s+\|\s+(OK|FAIL|UNAVAILABLE|DISABLED_BY_POLICY|UNKNOWN)\s+\|\s*(.*)"
 )
 PSRAM_RE = re.compile(r"\[PSRAM_DIAG\]\s+(.*)")
+BOOT_INFO_RE = re.compile(r"\[BOOT_INFO\]\s+(.*)")
+KV_RE = re.compile(r"([a-zA-Z0-9_]+)=([^\s]+)")
 
 MANDATORY_PERIPHERALS = (
     "PMU_AXP2101",
@@ -42,6 +44,7 @@ DEFAULT_OUTPUT_PATH = Path(__file__).resolve().parents[1] / "results" / "boot-di
 def parse_boot_log(lines: list[str], source_label: str = "<stdin>") -> dict[str, Any]:
     found: dict[str, dict[str, str]] = {}
     psram_lines: list[str] = []
+    boot_info: dict[str, str] = {}
 
     for raw_line in lines:
         line = raw_line.rstrip("\r\n")
@@ -54,6 +57,12 @@ def parse_boot_log(lines: list[str], source_label: str = "<stdin>") -> dict[str,
         m_psram = PSRAM_RE.search(line)
         if m_psram:
             psram_lines.append(m_psram.group(1).strip())
+            continue
+
+        m_info = BOOT_INFO_RE.search(line)
+        if m_info:
+            for k, v in KV_RE.findall(m_info.group(1)):
+                boot_info[k] = v
 
     errors: list[str] = []
     warnings: list[str] = []
@@ -131,16 +140,27 @@ def parse_boot_log(lines: list[str], source_label: str = "<stdin>") -> dict[str,
             "passed": passed,
         }
 
+    if boot_info:
+        if boot_info.get("boot_mode") == "SAFE_MODE":
+            warnings.append("Boot reported SAFE_MODE active.")
+        for policy_key in ("lora", "gnss", "wifi", "mic_cont"):
+            if policy_key in boot_info and boot_info[policy_key] != "OFF":
+                errors.append(
+                    f"Policy violation in [BOOT_INFO]: {policy_key} must be OFF, "
+                    f"got {boot_info[policy_key]}"
+                )
+
     overall_pass = len(errors) == 0 and all(
         peripherals_report[d]["passed"] for d in ALL_PERIPHERALS
     )
 
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "generated_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
         "source": source_label,
         "overall_status": "PASS" if overall_pass else "FAIL",
         "passed": overall_pass,
+        "boot_info": boot_info,
         "summary": {
             "total_expected": len(ALL_PERIPHERALS),
             "detected": len(found),
@@ -178,6 +198,16 @@ def print_report(report: dict[str, Any], output_path: Path) -> None:
         f"Mandatory     : {summary['mandatory_passed']}/{summary['mandatory_total']} OK | "
         f"Policy OFF: {summary['policy_disabled_verified']}/{summary['policy_disabled_total']}"
     )
+    if report.get("boot_info"):
+        bi = report["boot_info"]
+        print("-" * 78)
+        print(
+            f"[BOOT_INFO]   : fw={bi.get('fw_version', '?')} "
+            f"reset={bi.get('reset_reason', '?')} count={bi.get('reset_count', '?')} "
+            f"mode={bi.get('boot_mode', '?')} "
+            f"policy(lora={bi.get('lora', '?')},gnss={bi.get('gnss', '?')},"
+            f"wifi={bi.get('wifi', '?')},mic_cont={bi.get('mic_cont', '?')})"
+        )
     if report["psram_diag"]:
         print("-" * 78)
         for line in report["psram_diag"]:

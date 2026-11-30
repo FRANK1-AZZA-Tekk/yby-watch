@@ -1,13 +1,17 @@
 #include "yby_config.h"
 #include "yby_hal.h"
+#include "yby_safe_mode.h"
+#include "yby_telemetry.h"
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 
@@ -16,6 +20,42 @@
 #endif
 
 static const char *TAG = "yby_boot";
+
+static const char *reset_reason_str(esp_reset_reason_t reason)
+{
+    switch (reason) {
+        case ESP_RST_POWERON:   return "POWERON";
+        case ESP_RST_EXT:       return "EXT";
+        case ESP_RST_SW:        return "SW";
+        case ESP_RST_PANIC:     return "PANIC";
+        case ESP_RST_INT_WDT:   return "INT_WDT";
+        case ESP_RST_TASK_WDT:  return "TASK_WDT";
+        case ESP_RST_WDT:       return "WDT";
+        case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+        case ESP_RST_BROWNOUT:  return "BROWNOUT";
+        case ESP_RST_SDIO:      return "SDIO";
+        case ESP_RST_USB:       return "USB";
+        case ESP_RST_JTAG:      return "JTAG";
+        default:                return "UNKNOWN";
+    }
+}
+
+static uint32_t increment_nvs_reset_count(void)
+{
+    nvs_handle_t h = 0;
+    uint32_t count = 0;
+
+    if (nvs_open("yby_boot", NVS_READWRITE, &h) != ESP_OK) {
+        return 0;
+    }
+    (void)nvs_get_u32(h, "reset_cnt", &count);
+    count++;
+    if (nvs_set_u32(h, "reset_cnt", count) == ESP_OK) {
+        (void)nvs_commit(h);
+    }
+    nvs_close(h);
+    return count;
+}
 
 static void log_psram_diagnostics(void)
 {
@@ -80,6 +120,9 @@ static esp_err_t init_nvs_partition(const char *partition_name)
 
 esp_err_t yby_boot_sequence(yby_hal_diag_report_t *out_report)
 {
+    esp_reset_reason_t rst = esp_reset_reason();
+    const char *rst_str = reset_reason_str(rst);
+
     ESP_LOGI(TAG, "================================================");
     ESP_LOGI(TAG, "%s v%s | %s", YBY_FW_NAME, YBY_FW_VERSION, YBY_BOARD_NAME);
     ESP_LOGI(TAG, "Policy: LORA=%d GNSS=%d WIFI=%d MIC_CONT=%d MCP_CONFIRM=%d",
@@ -88,8 +131,8 @@ esp_err_t yby_boot_sequence(yby_hal_diag_report_t *out_report)
              YBY_POLICY_WIFI_ENABLED,
              YBY_POLICY_MIC_CONTINUOUS,
              YBY_POLICY_REQUIRE_MCP_CONFIRM);
-    ESP_LOGI(TAG, "Reset reason: %d | Free internal heap: %lu bytes",
-             (int)esp_reset_reason(),
+    ESP_LOGI(TAG, "Reset reason: %s (%d) | Free internal heap: %lu bytes",
+             rst_str, (int)rst,
              (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     log_psram_diagnostics();
     ESP_LOGI(TAG, "================================================");
@@ -97,8 +140,12 @@ esp_err_t yby_boot_sequence(yby_hal_diag_report_t *out_report)
     esp_err_t err = init_nvs_partition(NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Default NVS init failed: %s", esp_err_to_name(err));
+        yby_telemetry_error("boot", "NVS_INIT_FAIL", esp_err_to_name(err));
         return err;
     }
+
+    uint32_t reset_count = increment_nvs_reset_count();
+    yby_telemetry_metric_uint("reset_count", reset_count, NULL);
 
     err = init_nvs_partition("offline");
     if (err != ESP_OK) {
@@ -109,12 +156,29 @@ esp_err_t yby_boot_sequence(yby_hal_diag_report_t *out_report)
     err = yby_hal_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "HAL core bus init failed: %s", esp_err_to_name(err));
+        yby_telemetry_error("boot", "HAL_BUS_FAIL", esp_err_to_name(err));
         return err;
     }
 
     yby_hal_diag_report_t local_report = {0};
     yby_hal_diag_report_t *report = out_report ? out_report : &local_report;
     yby_hal_run_diagnostics(report);
+
+    yby_safe_mode_state_t safe = {0};
+    yby_safe_mode_evaluate_hal(report, &safe);
+
+    ESP_LOGI(TAG,
+             "[BOOT_INFO] fw_version=%s reset_reason=%s reset_count=%lu "
+             "lora=%s gnss=%s wifi=%s mic_cont=%s boot_mode=%s",
+             YBY_FW_VERSION,
+             rst_str,
+             (unsigned long)reset_count,
+             YBY_POLICY_LORA_ENABLED ? "ON" : "OFF",
+             YBY_POLICY_GNSS_ENABLED ? "ON" : "OFF",
+             YBY_POLICY_WIFI_ENABLED ? "ON" : "OFF",
+             YBY_POLICY_MIC_CONTINUOUS ? "ON" : "OFF",
+             yby_safe_mode_boot_str());
+    yby_telemetry_event("boot", yby_safe_mode_boot_str(), rst_str);
 
     ESP_LOGI(TAG, "--- Hardware Diagnostics Summary (%u devices) ---",
              (unsigned)report->count);
