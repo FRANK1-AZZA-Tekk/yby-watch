@@ -1,32 +1,31 @@
 #include "yby_ui_internal.h"
 
 #include <stdio.h>
+#include <string.h>
 
 /*
- * High-contrast minimal HUD for 240x240 IPS display (LVGL 9).
- * UI rules enforced:
- * - Minimum touch target >= 44 px (buttons are 52 px tall, >= 104 px wide).
- * - One question / one primary action per overlay screen.
- * - High contrast (pure black background, pure white & vivid accents).
- * - Zero deep menus.
+ * YBY Watch Core Screens (1-3): Boot, Home, Status.
+ * Nothing-inspired industrial monochrome design system:
+ * - Strict 6-color palette (red #FF3B30 ONLY for battery <= 15% or ERROR).
+ * - 3 typography layers: 5x7 dot-matrix display, Montserrat 14/16, UNSCII 8 mono.
+ * - Single reusable overlay slot keeps LVGL RAM footprint minimal (< 6 KB).
  */
 
+static lv_obj_t *s_root = NULL;
+static lv_obj_t *s_active_overlay = NULL;
+
+/* Home screen widgets */
+static lv_obj_t *s_lbl_brand = NULL;
 static lv_obj_t *s_lbl_ble = NULL;
 static lv_obj_t *s_lbl_bat = NULL;
-static lv_obj_t *s_lbl_time = NULL;
-static lv_obj_t *s_lbl_status = NULL;
+static lv_obj_t *s_clock_obj = NULL;
+static yby_dotmatrix_state_t s_clock_dm;
+static lv_obj_t *s_lbl_fsm = NULL;
 static lv_obj_t *s_btn_silent = NULL;
 static lv_obj_t *s_lbl_silent = NULL;
 
-/* Single-action info/notification overlay */
-static lv_obj_t *s_info_overlay = NULL;
-static lv_obj_t *s_info_title = NULL;
-static lv_obj_t *s_info_body = NULL;
-
-/* Single-question confirmation overlay (sensitive MCP actions) */
-static lv_obj_t *s_confirm_overlay = NULL;
-static lv_obj_t *s_confirm_question = NULL;
-static uint32_t s_pending_confirm_id = 0;
+/* Boot screen dot-matrix logo state */
+static yby_dotmatrix_state_t s_boot_logo_dm;
 
 static void on_status_clicked(lv_event_t *e)
 {
@@ -40,230 +39,193 @@ static void on_silent_clicked(lv_event_t *e)
     yby_ui_dispatch_action(YBY_UI_ACTION_TOGGLE_SILENT, 0);
 }
 
-static void on_info_ok_clicked(lv_event_t *e)
+static void on_open_diag_clicked(lv_event_t *e)
 {
     (void)e;
-    yby_ui_hud_hide_overlays();
-    yby_ui_dispatch_action(YBY_UI_ACTION_NOTIF_DISMISS, 0);
+    yby_ui_dispatch_action(YBY_UI_ACTION_OPEN_DIAG, 0);
 }
 
-static void on_confirm_yes_clicked(lv_event_t *e)
+static void on_return_home_clicked(lv_event_t *e)
 {
     (void)e;
-    uint32_t req_id = s_pending_confirm_id;
-    yby_ui_hud_hide_overlays();
-    yby_ui_dispatch_action(YBY_UI_ACTION_CONFIRM_APPROVE, req_id);
+    yby_ui_clear_overlay();
+    yby_ui_dispatch_action(YBY_UI_ACTION_RETURN_HOME, 0);
 }
 
-static void on_confirm_no_clicked(lv_event_t *e)
+lv_obj_t *yby_ui_begin_overlay(yby_ui_screen_t screen)
 {
-    (void)e;
-    uint32_t req_id = s_pending_confirm_id;
-    yby_ui_hud_hide_overlays();
-    yby_ui_dispatch_action(YBY_UI_ACTION_CONFIRM_REJECT, req_id);
+    if (s_active_overlay != NULL) {
+        lv_obj_delete(s_active_overlay);
+        s_active_overlay = NULL;
+    }
+    if (s_root == NULL) {
+        return NULL;
+    }
+    s_active_overlay = lv_obj_create(s_root);
+    yby_ui_style_screen(s_active_overlay);
+    yby_ui_set_active_screen(screen);
+    return s_active_overlay;
 }
 
-static void style_high_contrast_btn(lv_obj_t *btn, uint32_t bg_hex, uint32_t border_hex)
+void yby_ui_clear_overlay(void)
 {
-    lv_obj_set_style_bg_color(btn, lv_color_hex(bg_hex), 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(btn, lv_color_hex(border_hex), 0);
-    lv_obj_set_style_border_width(btn, 2, 0);
-    lv_obj_set_style_radius(btn, 10, 0);
+    if (s_active_overlay != NULL) {
+        lv_obj_delete(s_active_overlay);
+        s_active_overlay = NULL;
+    }
+    yby_ui_set_active_screen(YBY_UI_SCREEN_HOME);
 }
 
+/* Screen 2: Home Screen */
 void yby_ui_hud_build(lv_obj_t *parent)
 {
-    lv_obj_set_style_bg_color(parent, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_bg_opa(parent, LV_OPA_COVER, 0);
-    lv_obj_set_scrollable(parent, false);
+    s_root = parent;
+    yby_ui_style_screen(parent);
 
-    /* Top status bar: BLE left, Battery right */
-    s_lbl_ble = lv_label_create(parent);
-    lv_label_set_text(s_lbl_ble, "BLE: ADV");
-    lv_obj_set_style_text_color(s_lbl_ble, lv_color_hex(0x00E5FF), 0);
-    lv_obj_set_style_text_font(s_lbl_ble, &lv_font_montserrat_14, 0);
-    lv_obj_align(s_lbl_ble, LV_ALIGN_TOP_LEFT, 10, 8);
+    /* Top minimalist status bar (metadata mono) */
+    s_lbl_brand = yby_ui_create_mono_label(parent, "YBY", YBY_HEX_FG);
+    lv_obj_align(s_lbl_brand, LV_ALIGN_TOP_LEFT, 10, 10);
 
-    s_lbl_bat = lv_label_create(parent);
-    lv_label_set_text(s_lbl_bat, "--%");
-    lv_obj_set_style_text_color(s_lbl_bat, lv_color_hex(0x00E676), 0);
-    lv_obj_set_style_text_font(s_lbl_bat, &lv_font_montserrat_14, 0);
-    lv_obj_align(s_lbl_bat, LV_ALIGN_TOP_RIGHT, -10, 8);
+    s_lbl_ble = yby_ui_create_mono_label(parent, "BLE:ADV", YBY_HEX_MUTED);
+    lv_obj_align(s_lbl_ble, LV_ALIGN_TOP_MID, 0, 10);
 
-    /* Center clock */
-    s_lbl_time = lv_label_create(parent);
-    lv_label_set_text(s_lbl_time, "00:00");
-    lv_obj_set_style_text_color(s_lbl_time, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(s_lbl_time, &lv_font_montserrat_36, 0);
-    lv_obj_align(s_lbl_time, LV_ALIGN_CENTER, 0, -28);
+    s_lbl_bat = yby_ui_create_mono_label(parent, "--%", YBY_HEX_FG);
+    lv_obj_align(s_lbl_bat, LV_ALIGN_TOP_RIGHT, -10, 10);
 
-    /* System status line */
-    s_lbl_status = lv_label_create(parent);
-    lv_label_set_text(s_lbl_status, "YBY AWAKE");
-    lv_obj_set_style_text_color(s_lbl_status, lv_color_hex(0xFFD600), 0);
-    lv_obj_set_style_text_font(s_lbl_status, &lv_font_montserrat_16, 0);
-    lv_obj_align(s_lbl_status, LV_ALIGN_CENTER, 0, 22);
+    yby_ui_create_divider(parent, 28);
 
-    /* Bottom action buttons: Status & Silenciar (108 x 54 px >= 44 px minimum) */
-    lv_obj_t *btn_status = lv_button_create(parent);
-    lv_obj_set_size(btn_status, 108, 54);
-    lv_obj_align(btn_status, LV_ALIGN_BOTTOM_LEFT, 8, -10);
-    style_high_contrast_btn(btn_status, 0x102A43, 0x00E5FF);
-    lv_obj_add_event_cb(btn_status, on_status_clicked, LV_EVENT_CLICKED, NULL);
+    /* Large dot-matrix HH:MM clock */
+    s_clock_obj = yby_ui_dotmatrix_create(parent, &s_clock_dm, "00:00",
+                                          6, 2, 7, YBY_HEX_FG, true);
+    lv_obj_set_size(s_clock_obj, 224, 64);
+    lv_obj_align(s_clock_obj, LV_ALIGN_TOP_MID, 0, 48);
 
-    lv_obj_t *lbl_st = lv_label_create(btn_status);
-    lv_label_set_text(lbl_st, "Status");
-    lv_obj_set_style_text_color(lbl_st, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(lbl_st, &lv_font_montserrat_16, 0);
-    lv_obj_center(lbl_st);
+    /* FSM state / queue mono indicator */
+    s_lbl_fsm = yby_ui_create_mono_label(parent, "AWAKE", YBY_HEX_MUTED);
+    lv_obj_align(s_lbl_fsm, LV_ALIGN_TOP_MID, 0, 128);
 
-    s_btn_silent = lv_button_create(parent);
-    lv_obj_set_size(s_btn_silent, 108, 54);
-    lv_obj_align(s_btn_silent, LV_ALIGN_BOTTOM_RIGHT, -8, -10);
-    style_high_contrast_btn(s_btn_silent, 0x1A1A1A, 0xFFFFFF);
-    lv_obj_add_event_cb(s_btn_silent, on_silent_clicked, LV_EVENT_CLICKED, NULL);
+    yby_ui_create_divider(parent, 152);
 
-    s_lbl_silent = lv_label_create(s_btn_silent);
-    lv_label_set_text(s_lbl_silent, "Silenciar");
-    lv_obj_set_style_text_color(s_lbl_silent, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(s_lbl_silent, &lv_font_montserrat_16, 0);
-    lv_obj_center(s_lbl_silent);
+    /* Bottom action buttons: STATUS & SILENCIAR (>= 44px touch targets) */
+    lv_obj_t *btn_status = yby_ui_create_button(parent, "STATUS", 108, 52, YBY_BTN_PRIMARY,
+                                                on_status_clicked, NULL, NULL);
+    lv_obj_align(btn_status, LV_ALIGN_BOTTOM_LEFT, 8, -14);
 
-    /* Info / Notification overlay (hidden by default) */
-    s_info_overlay = lv_obj_create(parent);
-    lv_obj_set_size(s_info_overlay, 240, 240);
-    lv_obj_center(s_info_overlay);
-    lv_obj_set_style_bg_color(s_info_overlay, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_border_width(s_info_overlay, 0, 0);
-    lv_obj_set_style_pad_all(s_info_overlay, 12, 0);
-    lv_obj_set_scrollable(s_info_overlay, false);
+    s_btn_silent = yby_ui_create_button(parent, "SILENCIAR", 108, 52, YBY_BTN_SECONDARY,
+                                        on_silent_clicked, NULL, &s_lbl_silent);
+    lv_obj_align(s_btn_silent, LV_ALIGN_BOTTOM_RIGHT, -8, -14);
 
-    s_info_title = lv_label_create(s_info_overlay);
-    lv_obj_set_style_text_color(s_info_title, lv_color_hex(0x00E5FF), 0);
-    lv_obj_set_style_text_font(s_info_title, &lv_font_montserrat_16, 0);
-    lv_obj_align(s_info_title, LV_ALIGN_TOP_MID, 0, 4);
-
-    s_info_body = lv_label_create(s_info_overlay);
-    lv_obj_set_width(s_info_body, 212);
-    lv_label_set_long_mode(s_info_body, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_color(s_info_body, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(s_info_body, &lv_font_montserrat_16, 0);
-    lv_obj_align(s_info_body, LV_ALIGN_CENTER, 0, -8);
-
-    lv_obj_t *btn_ok = lv_button_create(s_info_overlay);
-    lv_obj_set_size(btn_ok, 180, 50);
-    lv_obj_align(btn_ok, LV_ALIGN_BOTTOM_MID, 0, -4);
-    style_high_contrast_btn(btn_ok, 0x005F73, 0x00E5FF);
-    lv_obj_add_event_cb(btn_ok, on_info_ok_clicked, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t *lbl_ok = lv_label_create(btn_ok);
-    lv_label_set_text(lbl_ok, "OK");
-    lv_obj_set_style_text_color(lbl_ok, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(lbl_ok, &lv_font_montserrat_20, 0);
-    lv_obj_center(lbl_ok);
-    lv_obj_set_hidden(s_info_overlay, true);
-
-    /* Confirmation overlay (1 question + explicit approve/reject >= 48px) */
-    s_confirm_overlay = lv_obj_create(parent);
-    lv_obj_set_size(s_confirm_overlay, 240, 240);
-    lv_obj_center(s_confirm_overlay);
-    lv_obj_set_style_bg_color(s_confirm_overlay, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_border_width(s_confirm_overlay, 0, 0);
-    lv_obj_set_style_pad_all(s_confirm_overlay, 10, 0);
-    lv_obj_set_scrollable(s_confirm_overlay, false);
-
-    lv_obj_t *c_hdr = lv_label_create(s_confirm_overlay);
-    lv_label_set_text(c_hdr, "CONFIRMAR ACAO?");
-    lv_obj_set_style_text_color(c_hdr, lv_color_hex(0xFFD600), 0);
-    lv_obj_set_style_text_font(c_hdr, &lv_font_montserrat_16, 0);
-    lv_obj_align(c_hdr, LV_ALIGN_TOP_MID, 0, 4);
-
-    s_confirm_question = lv_label_create(s_confirm_overlay);
-    lv_obj_set_width(s_confirm_question, 212);
-    lv_label_set_long_mode(s_confirm_question, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_color(s_confirm_question, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(s_confirm_question, &lv_font_montserrat_16, 0);
-    lv_obj_align(s_confirm_question, LV_ALIGN_CENTER, 0, -10);
-
-    lv_obj_t *btn_no = lv_button_create(s_confirm_overlay);
-    lv_obj_set_size(btn_no, 102, 52);
-    lv_obj_align(btn_no, LV_ALIGN_BOTTOM_LEFT, 0, -4);
-    style_high_contrast_btn(btn_no, 0x4A1010, 0xFF5252);
-    lv_obj_add_event_cb(btn_no, on_confirm_no_clicked, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t *lbl_no = lv_label_create(btn_no);
-    lv_label_set_text(lbl_no, "Nao");
-    lv_obj_set_style_text_color(lbl_no, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(lbl_no, &lv_font_montserrat_16, 0);
-    lv_obj_center(lbl_no);
-
-    lv_obj_t *btn_yes = lv_button_create(s_confirm_overlay);
-    lv_obj_set_size(btn_yes, 102, 52);
-    lv_obj_align(btn_yes, LV_ALIGN_BOTTOM_RIGHT, 0, -4);
-    style_high_contrast_btn(btn_yes, 0x0B4F2A, 0x00E676);
-    lv_obj_add_event_cb(btn_yes, on_confirm_yes_clicked, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t *lbl_yes = lv_label_create(btn_yes);
-    lv_label_set_text(lbl_yes, "Sim");
-    lv_obj_set_style_text_color(lbl_yes, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(lbl_yes, &lv_font_montserrat_16, 0);
-    lv_obj_center(lbl_yes);
-
-    lv_obj_set_hidden(s_confirm_overlay, true);
+    yby_ui_set_active_screen(YBY_UI_SCREEN_HOME);
 }
 
 void yby_ui_hud_apply_state(const yby_ui_hud_state_t *state)
 {
-    char buf[48];
+    if (s_root == NULL || state == NULL) {
+        return;
+    }
 
+    char buf[48];
     snprintf(buf, sizeof(buf), "%02u:%02u", state->hour % 24U, state->minute % 60U);
-    lv_label_set_text(s_lbl_time, buf);
+    yby_ui_dotmatrix_set_text(s_clock_obj, &s_clock_dm, buf);
 
     snprintf(buf, sizeof(buf), "%s%u%%", state->charging ? "+" : "", state->battery_pct);
     lv_label_set_text(s_lbl_bat, buf);
-    lv_obj_set_style_text_color(s_lbl_bat,
-                                lv_color_hex(state->battery_pct <= 20U ? 0xFF5252 : 0x00E676), 0);
+    lv_obj_set_style_text_color(
+        s_lbl_bat,
+        lv_color_hex((state->battery_pct <= YBY_UI_BAT_CRIT_PCT && !state->charging)
+                         ? YBY_HEX_CRITICAL
+                         : YBY_HEX_FG),
+        0);
 
-    lv_label_set_text(s_lbl_ble, state->ble_connected ? "BLE: LINK" : "BLE: ADV");
-    lv_obj_set_style_text_color(s_lbl_ble,
-                                lv_color_hex(state->ble_connected ? 0x00E676 : 0x00E5FF), 0);
+    if (state->ble_pairing) {
+        lv_label_set_text(s_lbl_ble, "BLE:PAIR");
+        lv_obj_set_style_text_color(s_lbl_ble, lv_color_hex(YBY_HEX_FG), 0);
+    } else if (state->ble_connected) {
+        lv_label_set_text(s_lbl_ble, "BLE:LINK");
+        lv_obj_set_style_text_color(s_lbl_ble, lv_color_hex(YBY_HEX_FG), 0);
+    } else {
+        lv_label_set_text(s_lbl_ble, "BLE:OFF");
+        lv_obj_set_style_text_color(s_lbl_ble, lv_color_hex(YBY_HEX_MUTED), 0);
+    }
 
     if (state->offline_count > 0) {
         snprintf(buf, sizeof(buf), "%s | Q:%u", state->system_status, (unsigned)state->offline_count);
-        lv_label_set_text(s_lbl_status, buf);
+        lv_label_set_text(s_lbl_fsm, buf);
     } else {
-        lv_label_set_text(s_lbl_status, state->system_status);
+        lv_label_set_text(s_lbl_fsm, state->system_status);
     }
 
     if (state->silent_mode) {
-        lv_label_set_text(s_lbl_silent, "Silencio");
-        style_high_contrast_btn(s_btn_silent, 0x4A3800, 0xFFD600);
+        lv_label_set_text(s_lbl_silent, "SILENCIO");
+        yby_ui_apply_button_variant(s_btn_silent, s_lbl_silent, YBY_BTN_ACTIVE);
     } else {
-        lv_label_set_text(s_lbl_silent, "Silenciar");
-        style_high_contrast_btn(s_btn_silent, 0x1A1A1A, 0xFFFFFF);
+        lv_label_set_text(s_lbl_silent, "SILENCIAR");
+        yby_ui_apply_button_variant(s_btn_silent, s_lbl_silent, YBY_BTN_SECONDARY);
     }
 }
 
-void yby_ui_hud_show_overlay_info(const char *title, const char *body, bool is_status)
+/* Screen 1: Boot Screen */
+void yby_ui_render_boot(const yby_ui_boot_state_t *boot)
 {
-    (void)is_status;
-    lv_obj_set_hidden(s_confirm_overlay, true);
-    lv_label_set_text(s_info_title, title);
-    lv_label_set_text(s_info_body, body);
-    lv_obj_set_hidden(s_info_overlay, false);
+    lv_obj_t *ov = yby_ui_begin_overlay(YBY_UI_SCREEN_BOOT);
+    if (ov == NULL || boot == NULL) {
+        return;
+    }
+
+    lv_obj_t *hdr = yby_ui_create_mono_label(ov, "YBY WATCH CORE", YBY_HEX_MUTED);
+    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 12);
+
+    lv_obj_t *logo = yby_ui_dotmatrix_create(ov, &s_boot_logo_dm, "YBY",
+                                             6, 2, 10, YBY_HEX_FG, true);
+    lv_obj_set_size(logo, 200, 62);
+    lv_obj_align(logo, LV_ALIGN_TOP_MID, 0, 34);
+
+    lv_obj_t *ver = yby_ui_create_mono_label(ov, boot->fw_version[0] ? boot->fw_version : "V0.1.0",
+                                             YBY_HEX_MUTED);
+    lv_obj_align(ver, LV_ALIGN_TOP_MID, 0, 104);
+
+    yby_ui_create_divider(ov, 122);
+
+    lv_obj_t *sum = yby_ui_create_body_label(ov, boot->summary[0] ? boot->summary : "INIT...",
+                                             false, YBY_HEX_FG);
+    lv_obj_set_width(sum, 216);
+    lv_label_set_long_mode(sum, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(sum, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(sum, LV_ALIGN_TOP_MID, 0, 134);
+
+    yby_ui_create_divider(ov, 198);
+
+    const char *st_text = boot->status[0] ? boot->status : "READY";
+    uint32_t st_color = boot->is_error ? YBY_HEX_CRITICAL : YBY_HEX_FG;
+    lv_obj_t *st = yby_ui_create_mono_label(ov, st_text, st_color);
+    lv_obj_align(st, LV_ALIGN_BOTTOM_MID, 0, -16);
 }
 
-void yby_ui_hud_show_overlay_confirm(uint32_t request_id, const char *question)
+/* Screen 3: Status Screen */
+void yby_ui_render_status(const char *summary_text)
 {
-    s_pending_confirm_id = request_id;
-    lv_obj_set_hidden(s_info_overlay, true);
-    lv_label_set_text(s_confirm_question, question);
-    lv_obj_set_hidden(s_confirm_overlay, false);
-}
+    lv_obj_t *ov = yby_ui_begin_overlay(YBY_UI_SCREEN_STATUS);
+    if (ov == NULL) {
+        return;
+    }
 
-void yby_ui_hud_hide_overlays(void)
-{
-    lv_obj_set_hidden(s_info_overlay, true);
-    lv_obj_set_hidden(s_confirm_overlay, true);
+    lv_obj_t *hdr = yby_ui_create_mono_label(ov, "STATUS // SISTEMA", YBY_HEX_MUTED);
+    lv_obj_align(hdr, LV_ALIGN_TOP_LEFT, 10, 10);
+
+    yby_ui_create_divider(ov, 26);
+
+    lv_obj_t *body = yby_ui_create_body_label(ov, summary_text ? summary_text : "-", false, YBY_HEX_FG);
+    lv_obj_set_width(body, 220);
+    lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
+    lv_obj_align(body, LV_ALIGN_TOP_LEFT, 10, 34);
+
+    yby_ui_create_divider(ov, 174);
+
+    lv_obj_t *btn_diag = yby_ui_create_button(ov, "DIAG", 106, 48, YBY_BTN_SECONDARY,
+                                              on_open_diag_clicked, NULL, NULL);
+    lv_obj_align(btn_diag, LV_ALIGN_BOTTOM_LEFT, 8, -10);
+
+    lv_obj_t *btn_back = yby_ui_create_button(ov, "VOLTAR", 106, 48, YBY_BTN_PRIMARY,
+                                              on_return_home_clicked, NULL, NULL);
+    lv_obj_align(btn_back, LV_ALIGN_BOTTOM_RIGHT, -8, -10);
 }
