@@ -7,6 +7,7 @@ idf_component_register(
     REQUIRES
         nvs_flash
         esp_timer
+        esp_psram
         yby_hal
         yby_power
         yby_sense

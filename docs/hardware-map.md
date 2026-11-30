@@ -124,3 +124,55 @@ Toda decisão de pino, barramento, trilho de alimentação e endereço I2C do YB
 | Tipo de PSRAM (`QSPI` vs `OPI`) | QSPI na doc oficial | Pendente `esptool` / boot log |
 | Modelo exato do GNSS embarcado (`MIA-M10Q` vs `LS550G`) | Ambos possíveis | Pendente (fora do MVP) |
 | Polaridade wake simultâneo IMU + PWR | Projetado em software | Pendente teste de wake real |
+
+---
+
+## 7. Diagnóstico e Configuração de PSRAM (`QSPI` vs `OCT`)
+
+O firmware YBY Watch Core v0.1 **não altera automaticamente** o modo de PSRAM entre QSPI e OCT. O boot emite sempre uma linha estruturada `[PSRAM_DIAG]` para inspeção em bancada:
+
+```text
+I (320) yby_boot: [PSRAM_DIAG] enabled=yes mode=QSPI detected_bytes=8388608 (8.00 MB) free_bytes=... status=OK
+```
+
+### Quando usar `CONFIG_SPIRAM_MODE_QUAD` (QSPI — padrão atual)
+
+- Unidades **LilyGO T-Watch S3 Plus** montadas com ESP32-S3-FN16 / PSRAM **Quad SPI** (configuração documentada oficialmente na tabela de especificações da T-Watch S3 Plus).
+- Mantenha `CONFIG_SPIRAM_MODE_QUAD=y` sempre que o primeiro boot exibir `status=OK` e `detected_bytes=8388608` (8 MB).
+
+### Quando usar `CONFIG_SPIRAM_MODE_OCT` (OPI / Octal)
+
+- Unidades ou lotes cujo módulo ESP32-S3 utiliza PSRAM **Octal SPI (OPI 8 MB)** (comum em variantes ESP32-S3R8 / alguns lotes de placas S3).
+- Somente altere para `CONFIG_SPIRAM_MODE_OCT=y` quando o boot real em bancada comprovar falha no modo QSPI **ou** quando o `esptool` confirmar chip com PSRAM Octal.
+
+### Como interpretar erros de PSRAM
+
+1. **Erro ainda no bootloader / `esp_psram`:** mensagens como `PSRAM ID read error`, `SPIRAM init failed`, `Quad PSRAM not supported` ou reinício contínuo antes de `app_main` indicam incompatibilidade entre o modo configurado (`QUAD` vs `OCT`) e o chip físico.
+2. **Erro reportado pelo firmware (`[PSRAM_DIAG]`):**
+   - `status=FAIL detected_bytes=0`: `CONFIG_SPIRAM=y` está ativo, mas a PSRAM não inicializou no modo configurado; o log inclui a sugestão de configuração alternativa no campo `hint=...`.
+   - `status=DISABLED`: `CONFIG_SPIRAM` foi desabilitado acidentalmente em `sdkconfig`.
+3. **Atenção a conflito de pinos em modo OCT:** PSRAM Octal consome GPIOs 33–37 no ESP32-S3. Nenhum pino do mapa YBY Watch usa GPIO33–37 (`docs/hardware-map.md` Seção 1), portanto `OCT` não conflita com display/touch/I2C/LoRa/GNSS, mas ainda assim exige validação completa de boot após a troca.
+
+### Como validar uma alteração de modo PSRAM
+
+1. Inspecione o chip via `esptool` (substitua `<PORTA>`):
+
+```bash
+python -m esptool --port <PORTA> flash_id
+```
+
+2. Se necessário alterar o modo em `sdkconfig.defaults`, troque manualmente **uma única linha**:
+   - Para QSPI: `CONFIG_SPIRAM_MODE_QUAD=y` (e remova `CONFIG_SPIRAM_MODE_OCT=y`)
+   - Para OCT: `CONFIG_SPIRAM_MODE_OCT=y` (e remova `CONFIG_SPIRAM_MODE_QUAD=y`)
+3. Regere o `sdkconfig`, recompile e grave:
+
+```bash
+rm -f sdkconfig
+idf.py set-target esp32s3
+idf.py build
+idf.py -p <PORTA> flash monitor | tee boot_psram.log
+```
+
+4. Confirme que `[PSRAM_DIAG]` exibe `status=OK`, `detected_bytes=8388608` (8.00 MB) e que `python3 test/scripts/parse_boot_diag.py boot_psram.log` retorna exit code `0`.
+5. Registre o modo confirmado na Seção 6 deste arquivo e em `docs/bench-tests.md`.
+
