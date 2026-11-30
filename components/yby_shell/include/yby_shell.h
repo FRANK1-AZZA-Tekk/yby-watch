@@ -61,6 +61,7 @@ typedef struct {
 esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
                           const yby_hal_diag_report_t *boot_diag);
 esp_err_t yby_shell_post_event(const yby_shell_event_t *evt, TickType_t timeout_ticks);
+esp_err_t yby_shell_start_focus(uint32_t duration_sec);
 yby_state_t yby_shell_get_state(void);
 const char *yby_shell_state_str(yby_state_t state);
 

@@ -8,6 +8,9 @@
 #include "yby_telemetry.h"
 #include "yby_ui.h"
 
+#include <stdio.h>
+#include <string.h>
+
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -110,6 +113,24 @@ void app_main(void)
             yby_safe_mode_mark_display_failed(esp_err_to_name(err));
             yby_safe_mode_signal_error_haptic();
             ESP_LOGW(TAG, "UI service init degraded (%s); continuing headless", esp_err_to_name(err));
+        } else {
+            unsigned ok_cnt = 0;
+            for (size_t i = 0; i < diag_report.count; ++i) {
+                if (diag_report.entries[i].status == YBY_HAL_OK ||
+                    diag_report.entries[i].status == YBY_HAL_DISABLED_BY_POLICY) {
+                    ok_cnt++;
+                }
+            }
+            yby_ui_boot_state_t boot_ui = {0};
+            snprintf(boot_ui.fw_version, sizeof(boot_ui.fw_version), "V%s", YBY_FW_VERSION);
+            snprintf(boot_ui.summary, sizeof(boot_ui.summary),
+                     "HAL %u/%u OK\nBLE-FIRST // OFFLINE",
+                     ok_cnt, (unsigned)diag_report.count);
+            bool degraded = yby_safe_mode_is_active();
+            snprintf(boot_ui.status, sizeof(boot_ui.status), "%s",
+                     degraded ? "DEGRADED" : "READY");
+            boot_ui.is_error = degraded;
+            yby_ui_show_boot(&boot_ui);
         }
     }
 
@@ -127,6 +148,29 @@ void app_main(void)
     err = yby_shell_start(&shell_cfg, &diag_report);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Shell start failed (%s)", esp_err_to_name(err));
+    }
+
+    /* Re-evaluate Safe Mode after shell/BLE start and transition from Boot Screen */
+    yby_safe_mode_get_state(&safe);
+    if (yby_safe_mode_is_active()) {
+        yby_hal_haptic_play(YBY_HAPTIC_ERROR);
+        if (!safe.display_failed) {
+            yby_ui_safe_mode_t sm_ui = {0};
+            snprintf(sm_ui.degraded_list, sizeof(sm_ui.degraded_list), "%s%s%s%s",
+                     safe.pmu_failed ? "PMU " : "",
+                     safe.imu_failed ? "IMU " : "",
+                     safe.ble_failed ? "BLE " : "",
+                     safe.display_failed ? "DISP " : "");
+            snprintf(sm_ui.suggestion, sizeof(sm_ui.suggestion),
+                     "Verifique logs USB e pressione REINICIAR.");
+            yby_ui_show_safe_mode(&sm_ui);
+        }
+    } else {
+        yby_hal_haptic_play(YBY_HAPTIC_BOOT_IDENTITY);
+        if (!safe.display_failed) {
+            vTaskDelay(pdMS_TO_TICKS(600));
+            yby_ui_return_home();
+        }
     }
 
     int64_t boot_ms = esp_timer_get_time() / 1000LL;

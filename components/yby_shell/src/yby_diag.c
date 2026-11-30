@@ -228,34 +228,57 @@ static bool test_power(char *out, size_t out_len)
     return pass;
 }
 
-void yby_diag_run_all(char *out_summary, size_t out_len)
-{
-    unsigned passed = 0;
-    const unsigned total = 10;
+static const char *const s_diag_ui_names[YBY_UI_DIAG_MAX_ITEMS] = {
+    "DISPLAY", "TOUCH", "IMU", "RTC", "HAPTIC",
+    "BATTERY", "BLE", "OFFLINE", "FSM", "POWER",
+};
 
-    if (test_display(NULL, 0)) passed++;
-    vTaskDelay(pdMS_TO_TICKS(10));
-    if (test_touch(NULL, 0)) passed++;
-    vTaskDelay(pdMS_TO_TICKS(10));
-    if (test_imu(NULL, 0)) passed++;
-    vTaskDelay(pdMS_TO_TICKS(10));
-    if (test_rtc(NULL, 0)) passed++;
-    vTaskDelay(pdMS_TO_TICKS(10));
-    if (test_haptic(NULL, 0)) passed++;
-    vTaskDelay(pdMS_TO_TICKS(10));
-    if (test_battery(NULL, 0)) passed++;
-    vTaskDelay(pdMS_TO_TICKS(10));
-    if (test_ble(NULL, 0)) passed++;
-    vTaskDelay(pdMS_TO_TICKS(10));
-    if (test_offline_queue(NULL, 0)) passed++;
-    vTaskDelay(pdMS_TO_TICKS(10));
-    if (test_state_machine(NULL, 0)) passed++;
-    vTaskDelay(pdMS_TO_TICKS(10));
-    if (test_power(NULL, 0)) passed++;
+void yby_diag_init_ui_snapshot(yby_ui_diag_t *out_diag)
+{
+    if (out_diag == NULL) {
+        return;
+    }
+    memset(out_diag, 0, sizeof(*out_diag));
+    out_diag->count = YBY_UI_DIAG_MAX_ITEMS;
+    out_diag->running = false;
+    for (uint8_t i = 0; i < YBY_UI_DIAG_MAX_ITEMS; ++i) {
+        snprintf(out_diag->items[i].name, sizeof(out_diag->items[i].name), "%s", s_diag_ui_names[i]);
+        out_diag->items[i].status = YBY_UI_DIAG_PENDING;
+    }
+}
+
+bool yby_diag_run_all_ui(yby_ui_diag_t *out_diag, char *out_summary, size_t out_len)
+{
+    yby_ui_diag_t local = {0};
+    yby_ui_diag_t *dst = (out_diag != NULL) ? out_diag : &local;
+    yby_diag_init_ui_snapshot(dst);
+    dst->running = true;
+
+    bool (*const tests[YBY_UI_DIAG_MAX_ITEMS])(char *, size_t) = {
+        test_display, test_touch, test_imu, test_rtc, test_haptic,
+        test_battery, test_ble, test_offline_queue, test_state_machine, test_power,
+    };
+
+    unsigned passed = 0;
+    for (uint8_t i = 0; i < YBY_UI_DIAG_MAX_ITEMS; ++i) {
+        bool ok = tests[i](NULL, 0);
+        dst->items[i].status = ok ? YBY_UI_DIAG_PASS : YBY_UI_DIAG_FAIL;
+        if (ok) {
+            passed++;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    dst->running = false;
 
     char summary[64];
-    snprintf(summary, sizeof(summary), "passed=%u/%u", passed, total);
-    emit_test_result("all", passed == total, summary, out_summary, out_len);
+    snprintf(summary, sizeof(summary), "passed=%u/%u", passed, (unsigned)YBY_UI_DIAG_MAX_ITEMS);
+    emit_test_result("all", passed == YBY_UI_DIAG_MAX_ITEMS, summary, out_summary, out_len);
+    return (passed == YBY_UI_DIAG_MAX_ITEMS);
+}
+
+void yby_diag_run_all(char *out_summary, size_t out_len)
+{
+    (void)yby_diag_run_all_ui(NULL, out_summary, out_len);
 }
 
 esp_err_t yby_diag_run_command(const char *cmd, char *out_summary, size_t out_len)

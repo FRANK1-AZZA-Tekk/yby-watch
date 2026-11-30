@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -37,6 +38,10 @@ static TaskHandle_t s_shell_task = NULL;
 static yby_state_t s_state = YBY_STATE_AWAKE;
 static bool s_silent_mode = false;
 static bool s_ble_linked = false;
+static bool s_focus_active = false;
+static uint32_t s_focus_remaining_sec = 0;
+static char s_last_sync_hhmm[16] = "--:--";
+static yby_ui_diag_t s_diag_ui = {0};
 static int64_t s_last_activity_ms = 0;
 static int64_t s_session_start_ms = 0;
 static int64_t s_pwr_last_click_ms = 0;
@@ -117,12 +122,16 @@ static void refresh_hud(void)
     yby_offline_stats_t qst = {0};
     yby_offline_get_stats(&qst);
 
+    yby_ble_sec_info_t ble_sec = {0};
+    yby_ble_get_sec_info(&ble_sec);
+
     yby_ui_hud_state_t hud = {0};
     hud.hour = rtc.hour;
     hud.minute = rtc.minute;
     hud.battery_pct = pwr.battery_pct;
     hud.charging = pwr.charging;
     hud.ble_connected = s_ble_linked;
+    hud.ble_pairing = ble_sec.pairing_open;
     hud.silent_mode = s_silent_mode;
     hud.offline_count = qst.count;
 
@@ -195,9 +204,36 @@ static void sync_offline_queue_if_linked(void)
     yby_ble_notify_offline_drain_status(summary);
 
     if (sent > 0) {
+        yby_rtc_time_t rtc = {0};
+        if (yby_hal_rtc_get_time(&rtc) == ESP_OK) {
+            snprintf(s_last_sync_hhmm, sizeof(s_last_sync_hhmm), "%02u:%02u",
+                     (unsigned)(rtc.hour % 24U), (unsigned)(rtc.minute % 60U));
+        }
         ESP_LOGI(TAG, "Synchronized %u offline event(s) over BLE (remaining=%u)",
                  (unsigned)sent, (unsigned)qst.count);
     }
+}
+
+static void show_offline_screen(void)
+{
+    yby_offline_stats_t qst = {0};
+    yby_offline_get_stats(&qst);
+    yby_ui_offline_t off = {
+        .queued_count = qst.count,
+        .dropped_count = qst.dropped_count,
+    };
+    snprintf(off.last_sync, sizeof(off.last_sync), "%s", s_last_sync_hhmm);
+    yby_ui_show_offline(&off);
+}
+
+static void show_error_screen(const char *code, const char *component, const char *suggestion)
+{
+    yby_ui_error_t err_ui = {0};
+    snprintf(err_ui.code, sizeof(err_ui.code), "%s", code ? code : "ERR");
+    snprintf(err_ui.component, sizeof(err_ui.component), "%s", component ? component : "SYS");
+    snprintf(err_ui.suggestion, sizeof(err_ui.suggestion), "%s",
+             suggestion ? suggestion : "Reinicie o dispositivo.");
+    yby_ui_show_error(&err_ui);
 }
 
 static void wake_to_active_session(void)
@@ -297,8 +333,9 @@ static void handle_pwr_key_short(void)
         s_pwr_woke_on_first_click = false;
         wake_to_active_session();
         char summary[128] = {0};
-        yby_diag_run_all(summary, sizeof(summary));
-        yby_ui_show_status_card(summary);
+        bool all_ok = yby_diag_run_all_ui(&s_diag_ui, summary, sizeof(summary));
+        yby_ui_show_diagnostic(&s_diag_ui);
+        play_haptic_if_allowed(all_ok ? YBY_HAPTIC_ACTION_DONE : YBY_HAPTIC_ERROR, true);
         if (s_ble_linked) {
             yby_ble_notify_test_result(summary);
         }
@@ -321,7 +358,7 @@ static void resolve_pending_pwr_clicks(int64_t now)
         play_haptic_if_allowed(YBY_HAPTIC_DOUBLE_CLICK, true);
         uint32_t win_ms = s_cfg.ble_pairing_window_ms ? s_cfg.ble_pairing_window_ms : 60000U;
         if (yby_ble_open_pairing_window(win_ms) != ESP_OK) {
-            yby_ui_show_status_card("BLE indisponivel\nModo OFFLINE ativo");
+            show_offline_screen();
         }
     } else if (clicks == 1U && !woke_first) {
         yby_ui_return_home();
@@ -482,6 +519,7 @@ static void process_event(const yby_shell_event_t *evt)
             if (pe == YBY_PWR_EVT_PWR_KEY_SHORT) {
                 handle_pwr_key_short();
             } else if (pe == YBY_PWR_EVT_LOW_BATTERY) {
+                play_haptic_if_allowed(YBY_HAPTIC_CRITICAL_ALERT, true);
                 yby_offline_enqueue(YBY_OFFLINE_EVT_SYSTEM, "low_battery");
                 refresh_hud();
             } else {
@@ -498,16 +536,58 @@ static void process_event(const yby_shell_event_t *evt)
                 handle_status_button();
             } else if (act == YBY_UI_ACTION_TOGGLE_SILENT) {
                 s_silent_mode = !s_silent_mode;
-                play_haptic_if_allowed(YBY_HAPTIC_DOUBLE_CLICK, true);
+                play_haptic_if_allowed(s_silent_mode ? YBY_HAPTIC_FOCUS : YBY_HAPTIC_CLICK, true);
                 ESP_LOGI(TAG, "Silent mode: %s", s_silent_mode ? "ON" : "OFF");
                 refresh_hud();
-            } else if (act == YBY_UI_ACTION_NOTIF_DISMISS) {
+            } else if (act == YBY_UI_ACTION_NOTIF_PRIMARY ||
+                       act == YBY_UI_ACTION_NOTIF_DISMISS ||
+                       act == YBY_UI_ACTION_ERROR_DISMISS ||
+                       act == YBY_UI_ACTION_RETURN_HOME) {
                 play_haptic_if_allowed(YBY_HAPTIC_CLICK, false);
                 refresh_hud();
+            } else if (act == YBY_UI_ACTION_OPEN_DIAG) {
+                play_haptic_if_allowed(YBY_HAPTIC_CLICK, true);
+                yby_diag_init_ui_snapshot(&s_diag_ui);
+                yby_ui_show_diagnostic(&s_diag_ui);
+            } else if (act == YBY_UI_ACTION_DIAG_RUN) {
+                char summary[128] = {0};
+                play_haptic_if_allowed(YBY_HAPTIC_CLICK, true);
+                bool all_ok = yby_diag_run_all_ui(&s_diag_ui, summary, sizeof(summary));
+                yby_ui_show_diagnostic(&s_diag_ui);
+                play_haptic_if_allowed(all_ok ? YBY_HAPTIC_ACTION_DONE : YBY_HAPTIC_ERROR, true);
+                if (s_ble_linked) {
+                    yby_ble_notify_test_result(summary);
+                }
+            } else if (act == YBY_UI_ACTION_OFFLINE_RETRY) {
+                play_haptic_if_allowed(YBY_HAPTIC_CLICK, true);
+                if (s_ble_linked) {
+                    sync_offline_queue_if_linked();
+                    yby_ui_return_home();
+                } else {
+                    uint32_t win_ms = s_cfg.ble_pairing_window_ms ? s_cfg.ble_pairing_window_ms : 60000U;
+                    if (yby_ble_open_pairing_window(win_ms) == ESP_OK) {
+                        yby_ui_return_home();
+                    } else {
+                        show_offline_screen();
+                    }
+                }
+                refresh_hud();
+            } else if (act == YBY_UI_ACTION_FOCUS_END) {
+                s_focus_active = false;
+                s_focus_remaining_sec = 0;
+                play_haptic_if_allowed(YBY_HAPTIC_ACTION_DONE, true);
+                refresh_hud();
+            } else if (act == YBY_UI_ACTION_ERROR_REBOOT ||
+                       act == YBY_UI_ACTION_SAFE_MODE_REBOOT) {
+                play_haptic_if_allowed(YBY_HAPTIC_CLICK, true);
+                yby_offline_flush_nvs();
+                ESP_LOGW(TAG, "User requested reboot from UI (%d)", (int)act);
+                vTaskDelay(pdMS_TO_TICKS(100));
+                esp_restart();
             } else if (act == YBY_UI_ACTION_CONFIRM_APPROVE ||
                        act == YBY_UI_ACTION_CONFIRM_REJECT) {
                 bool approved = (act == YBY_UI_ACTION_CONFIRM_APPROVE);
-                play_haptic_if_allowed(approved ? YBY_HAPTIC_CONFIRM : YBY_HAPTIC_CLICK, true);
+                play_haptic_if_allowed(approved ? YBY_HAPTIC_ACTION_DONE : YBY_HAPTIC_CLICK, true);
                 ESP_LOGI(TAG, "Sensitive MCP action id=%lu %s by user",
                          (unsigned long)evt->id, approved ? "APPROVED" : "REJECTED");
                 if (s_ble_linked) {
@@ -548,14 +628,14 @@ static void process_event(const yby_shell_event_t *evt)
         case YBY_EVT_BLE_NOTIFICATION:
             wake_to_active_session();
             yby_ui_show_notification(evt->title, evt->text);
-            play_haptic_if_allowed(YBY_HAPTIC_ALERT, false);
+            play_haptic_if_allowed(YBY_HAPTIC_DOUBLE_CLICK, false);
             break;
 
         case YBY_EVT_BLE_CONFIRM_REQ:
             /* Never auto-execute sensitive actions: explicit user tap required */
             wake_to_active_session();
             yby_ui_show_confirmation(evt->id, evt->text);
-            play_haptic_if_allowed(YBY_HAPTIC_CONFIRM, true);
+            play_haptic_if_allowed(YBY_HAPTIC_DOUBLE_CLICK, true);
             break;
 
         case YBY_EVT_BLE_TIME_SYNC:
@@ -596,10 +676,11 @@ static void process_event(const yby_shell_event_t *evt)
                 yby_telemetry_event("ble", "pairing_window_open", NULL);
             } else if (bonded && evt->code == 0) {
                 yby_telemetry_event("ble", "bonded", "nvs_persisted");
-                play_haptic_if_allowed(YBY_HAPTIC_CONFIRM, true);
+                play_haptic_if_allowed(YBY_HAPTIC_ACTION_DONE, true);
                 yby_ui_show_status_card("BLE pareado\nBond salvo em NVS");
             } else if (evt->code != 0) {
-                yby_ui_show_status_card("Falha pareamento\nBLE rejeitado");
+                play_haptic_if_allowed(YBY_HAPTIC_ERROR, true);
+                show_error_screen("BLE_PAIR_FAIL", "BLE", "Tente 2 cliques no botao PWR.");
             }
             refresh_hud();
             break;
@@ -641,8 +722,23 @@ static void shell_task(void *arg)
                 if (yby_offline_eval_alarm(rtc.hour, rtc.minute, alarm_label, sizeof(alarm_label))) {
                     wake_to_active_session();
                     yby_ui_show_notification("ALARME", alarm_label);
-                    play_haptic_if_allowed(YBY_HAPTIC_ALERT, true);
+                    play_haptic_if_allowed(YBY_HAPTIC_CRITICAL_ALERT, true);
                     yby_offline_enqueue(YBY_OFFLINE_EVT_LOCAL_ALARM, alarm_label);
+                }
+            }
+
+            if (s_focus_active && s_focus_remaining_sec > 0) {
+                s_focus_remaining_sec--;
+                if (s_focus_remaining_sec == 0) {
+                    s_focus_active = false;
+                    play_haptic_if_allowed(YBY_HAPTIC_ACTION_DONE, true);
+                    yby_ui_return_home();
+                } else if (yby_ui_active_screen() == YBY_UI_SCREEN_FOCUS) {
+                    yby_ui_focus_t foc = {
+                        .remaining_sec = s_focus_remaining_sec,
+                        .muted = s_silent_mode,
+                    };
+                    yby_ui_show_focus(&foc);
                 }
             }
 
@@ -657,6 +753,8 @@ static void shell_task(void *arg)
 
             if ((s_state == YBY_STATE_AWAKE || s_state == YBY_STATE_LINKED ||
                  s_state == YBY_STATE_OFFLINE) &&
+                !s_focus_active &&
+                yby_ui_active_screen() != YBY_UI_SCREEN_SAFE_MODE &&
                 (now - s_last_activity_ms) >= (int64_t)s_cfg.screen_timeout_ms) {
                 yby_ui_return_home();
                 transition_state(YBY_STATE_BODY);
@@ -765,6 +863,25 @@ esp_err_t yby_shell_post_event(const yby_shell_event_t *evt, TickType_t timeout_
         return ESP_ERR_INVALID_STATE;
     }
     return (xQueueSend(s_evt_queue, evt, timeout_ticks) == pdTRUE) ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+esp_err_t yby_shell_start_focus(uint32_t duration_sec)
+{
+    if (duration_sec == 0U || duration_sec > 7200U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_focus_active = true;
+    s_focus_remaining_sec = duration_sec;
+    s_silent_mode = true;
+    s_last_activity_ms = now_ms();
+    play_haptic_if_allowed(YBY_HAPTIC_FOCUS, true);
+
+    yby_ui_focus_t foc = {
+        .remaining_sec = s_focus_remaining_sec,
+        .muted = true,
+    };
+    yby_ui_show_focus(&foc);
+    return ESP_OK;
 }
 
 yby_state_t yby_shell_get_state(void)

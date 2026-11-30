@@ -14,13 +14,50 @@ static const char *TAG = "yby_hal_haptic";
 #define DRV2605_REG_MODE            0x01
 #define DRV2605_REG_LIB_SEL         0x03
 #define DRV2605_REG_WAVESEQ1        0x04
-#define DRV2605_REG_WAVESEQ2        0x05
 #define DRV2605_REG_GO              0x0C
 #define DRV2605_REG_FEEDBACK        0x1A
+
+#define DRV2605_MAX_SEQ_SLOTS       8U
+#define DRV2605_WAIT_10MS(n)        ((uint8_t)(0x80U | ((n) & 0x7FU)))
+
+/*
+ * 7 YBY haptic patterns encoded for the DRV2605 hardware waveform sequencer.
+ * Non-blocking: DRV2605 plays WAVESEQ1..WAVESEQ8 autonomously (TWDT-safe).
+ */
+static const uint8_t s_haptic_sequences[YBY_HAPTIC_PATTERN_COUNT][DRV2605_MAX_SEQ_SLOTS] = {
+    /* 1. YBY_HAPTIC_CLICK: crisp single click (ROM #1 Strong Click 100%) */
+    [YBY_HAPTIC_CLICK]          = {1, 0},
+    /* 2. YBY_HAPTIC_DOUBLE_CLICK: two short pulses */
+    [YBY_HAPTIC_DOUBLE_CLICK]   = {1, DRV2605_WAIT_10MS(8), 1, 0},
+    /* 3. YBY_HAPTIC_CRITICAL_ALERT: three strong pulses */
+    [YBY_HAPTIC_CRITICAL_ALERT] = {14, DRV2605_WAIT_10MS(10), 14, DRV2605_WAIT_10MS(10), 14, 0},
+    /* 4. YBY_HAPTIC_ACTION_DONE: long soft pulse (ROM #47 Buzz 1) */
+    [YBY_HAPTIC_ACTION_DONE]    = {47, 0},
+    /* 5. YBY_HAPTIC_ERROR: long strong alert pulse (ROM #15 750ms Alert 100%) */
+    [YBY_HAPTIC_ERROR]          = {15, 0},
+    /* 6. YBY_HAPTIC_FOCUS: descending ramp-down pulse (ROM #70 -> #74) */
+    [YBY_HAPTIC_FOCUS]          = {70, 74, 0},
+    /* 7. YBY_HAPTIC_BOOT_IDENTITY: YBY signature (click -> pause -> double -> soft tail) */
+    [YBY_HAPTIC_BOOT_IDENTITY]  = {1, DRV2605_WAIT_10MS(8), 10, DRV2605_WAIT_10MS(6), 47, 0},
+};
 
 static i2c_master_dev_handle_t s_drv_dev = NULL;
 static bool s_drv_online = false;
 static uint8_t s_status_reg = 0;
+
+const char *yby_hal_haptic_effect_name(yby_haptic_effect_t effect)
+{
+    switch (effect) {
+    case YBY_HAPTIC_CLICK:          return "click";
+    case YBY_HAPTIC_DOUBLE_CLICK:   return "double_click";
+    case YBY_HAPTIC_CRITICAL_ALERT: return "critical_alert";
+    case YBY_HAPTIC_ACTION_DONE:    return "action_done";
+    case YBY_HAPTIC_ERROR:          return "error";
+    case YBY_HAPTIC_FOCUS:          return "focus";
+    case YBY_HAPTIC_BOOT_IDENTITY:  return "boot_identity";
+    default:                        return "unknown";
+    }
+}
 
 esp_err_t yby_hal_haptic_init(void)
 {
@@ -54,22 +91,32 @@ esp_err_t yby_hal_haptic_init(void)
     yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_drv_dev, DRV2605_REG_LIB_SEL, 0x01);
 
     s_drv_online = true;
-    ESP_LOGI(TAG, "DRV2605 ready on I2C0 0x%02X (status=0x%02X, ERM lib 1)",
+    ESP_LOGI(TAG, "DRV2605 ready on I2C0 0x%02X (status=0x%02X, ERM lib 1, 7 patterns)",
              YBY_I2C_ADDR_DRV2605, s_status_reg);
     return ESP_OK;
 }
 
 esp_err_t yby_hal_haptic_play(yby_haptic_effect_t effect)
 {
+    if ((unsigned)effect >= (unsigned)YBY_HAPTIC_PATTERN_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
     if (!s_drv_online || s_drv_dev == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    esp_err_t err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_drv_dev,
-                                          DRV2605_REG_WAVESEQ1, (uint8_t)effect);
-    if (err != ESP_OK) {
-        return err;
+
+    const uint8_t *seq = s_haptic_sequences[effect];
+    for (uint8_t slot = 0; slot < DRV2605_MAX_SEQ_SLOTS; ++slot) {
+        esp_err_t err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_drv_dev,
+                                              (uint8_t)(DRV2605_REG_WAVESEQ1 + slot),
+                                              seq[slot]);
+        if (err != ESP_OK) {
+            return err;
+        }
+        if (seq[slot] == 0x00U) {
+            break;
+        }
     }
-    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_drv_dev, DRV2605_REG_WAVESEQ2, 0x00);
     return yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_drv_dev, DRV2605_REG_GO, 0x01);
 }
 

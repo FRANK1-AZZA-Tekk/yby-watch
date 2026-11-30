@@ -125,17 +125,25 @@ esp_err_t yby_hal_rtc_set_alarm(uint8_t hour, uint8_t minute, bool enable);
 bool yby_hal_rtc_alarm_triggered(void);
 yby_hal_status_t yby_hal_rtc_diag(char *detail, size_t detail_len);
 
-/* Haptic DRV2605 */
+/* Haptic DRV2605 — 7 consistent hardware-sequenced patterns (WAVESEQ1..WAVESEQ8) */
 typedef enum {
-    YBY_HAPTIC_CLICK = 1,       /* Strong Click 100% */
-    YBY_HAPTIC_DOUBLE_CLICK = 10, /* Double Click 100% */
-    YBY_HAPTIC_ALERT = 14,      /* Strong Buzz */
-    YBY_HAPTIC_ERROR = 15,      /* 750 ms Alert 100% (Safe Mode / hardware error) */
-    YBY_HAPTIC_CONFIRM = 47,    /* Buzz 1 100% */
+    YBY_HAPTIC_CLICK = 0,       /* 1. Short click (touch confirmed) */
+    YBY_HAPTIC_DOUBLE_CLICK,    /* 2. Two short pulses (important notification) */
+    YBY_HAPTIC_CRITICAL_ALERT,  /* 3. Three strong pulses (critical alert / battery <=15%) */
+    YBY_HAPTIC_ACTION_DONE,     /* 4. Long soft pulse (action completed) */
+    YBY_HAPTIC_ERROR,           /* 5. Long strong pulse (error / Safe Mode) */
+    YBY_HAPTIC_FOCUS,           /* 6. Descending pulse (focus / quiet mode) */
+    YBY_HAPTIC_BOOT_IDENTITY,   /* 7. YBY identity pattern on boot complete */
+    YBY_HAPTIC_PATTERN_COUNT,
+
+    /* Backward-compatible aliases */
+    YBY_HAPTIC_ALERT = YBY_HAPTIC_DOUBLE_CLICK,
+    YBY_HAPTIC_CONFIRM = YBY_HAPTIC_ACTION_DONE,
 } yby_haptic_effect_t;
 
 esp_err_t yby_hal_haptic_init(void);
 esp_err_t yby_hal_haptic_play(yby_haptic_effect_t effect);
+const char *yby_hal_haptic_effect_name(yby_haptic_effect_t effect);
 yby_hal_status_t yby_hal_haptic_diag(char *detail, size_t detail_len);
 
 /* Audio MAX98357A (standby in MVP) */

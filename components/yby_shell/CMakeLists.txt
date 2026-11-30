@@ -17,6 +17,7 @@ idf_component_register(
         yby_telemetry
         bt
         nvs_flash
+        esp_system
         esp_timer
         log
 )
