@@ -126,5 +126,7 @@ Metas:
 2. **Inatividade prolongada ou sono (`BODY` -> `SLEEP`):**
    - Após `YBY_SLEEP_TIMEOUT_MS` (padrão `10 min`) sem movimento detectado pelo BMA423 (ou evento de sono), `yby_power` entra em Light Sleep (ou Deep Sleep se configurado), mantendo wake por `BMA423 INT1` (GPIO14) e `AXP2101 PMU_INT` (GPIO21 / botão PWR).
    - Antes de Deep Sleep: salva a fila offline em NVS (`yby_offline_flush_nvs`), desliga `ALDO2`, `ALDO3`, `ALDO4`, `BLDO1`, `BLDO2`, `DC3`, isola pinos SPI/I2C/LoRa/GNSS em estado seguro para evitar fuga de ~600 uA e configura fontes de wake.
-3. **Registro de consumo por modo:**
-   - O componente `yby_power` contabiliza o tempo acumulado (`ms`) em cada modo (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`) e estima o consumo com base na tabela calibrada em bancada, expondo isso na telemetria básica.
+3. **Bloqueio de Deep Sleep em Safe Mode (PMU):**
+   - Se o PMU AXP2101 falhar na inicialização (`PMU_AXP2101 != OK`), `yby_safe_mode` ativa `yby_power_set_deep_sleep_blocked(true)`. Qualquer tentativa de entrar em deep sleep é recusada com `[YBY_ERROR] component=pmu code=DEEP_SLEEP_BLOCKED detail=safe_mode`, evitando corte de trilhos sem garantia de retorno.
+4. **Registro de consumo e tempo de tela por modo:**
+   - O componente `yby_power` contabiliza o tempo acumulado (`ms`) em cada modo (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`) e `yby_shell` emite `[YBY_METRIC] name=session_time_ms` e `[YBY_METRIC] name=screen_active_ms` ao retornar para `BODY`/`SLEEP`, permitindo correlacionar tempo real de tela ativa com a corrente medida em bancada.
