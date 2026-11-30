@@ -96,9 +96,31 @@ esp_err_t yby_hal_rtc_get_time(yby_rtc_time_t *out_time)
     return ESP_OK;
 }
 
+static bool rtc_is_leap_year(uint16_t y)
+{
+    return ((y % 4U == 0U) && (y % 100U != 0U)) || (y % 400U == 0U);
+}
+
+static uint8_t rtc_days_in_month(uint16_t y, uint8_t m)
+{
+    static const uint8_t k_days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (m < 1U || m > 12U) {
+        return 0U;
+    }
+    if (m == 2U && rtc_is_leap_year(y)) {
+        return 29U;
+    }
+    return k_days[m - 1U];
+}
+
 esp_err_t yby_hal_rtc_set_time(const yby_rtc_time_t *time)
 {
-    if (time == NULL || time->year < 2000U || time->year > 2099U) {
+    if (time == NULL ||
+        time->year < 2000U || time->year > 2099U ||
+        time->month < 1U || time->month > 12U ||
+        time->day < 1U || time->day > rtc_days_in_month(time->year, time->month) ||
+        time->hour > 23U || time->minute > 59U || time->second > 59U ||
+        time->weekday > 6U) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!s_rtc_online || s_rtc_dev == NULL) {
@@ -108,17 +130,25 @@ esp_err_t yby_hal_rtc_set_time(const yby_rtc_time_t *time)
     esp_err_t err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_rtc_dev,
                                           PCF8563_REG_VL_SECONDS, dec_to_bcd(time->second) & 0x7FU);
     if (err != ESP_OK) return err;
-    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_rtc_dev, PCF8563_REG_VL_SECONDS + 1, dec_to_bcd(time->minute));
-    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_rtc_dev, PCF8563_REG_VL_SECONDS + 2, dec_to_bcd(time->hour));
-    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_rtc_dev, PCF8563_REG_VL_SECONDS + 3, dec_to_bcd(time->day));
-    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_rtc_dev, PCF8563_REG_VL_SECONDS + 4, time->weekday & 0x07U);
-    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_rtc_dev, PCF8563_REG_VL_SECONDS + 5, dec_to_bcd(time->month));
+    err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_rtc_dev, PCF8563_REG_VL_SECONDS + 1, dec_to_bcd(time->minute));
+    if (err != ESP_OK) return err;
+    err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_rtc_dev, PCF8563_REG_VL_SECONDS + 2, dec_to_bcd(time->hour));
+    if (err != ESP_OK) return err;
+    err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_rtc_dev, PCF8563_REG_VL_SECONDS + 3, dec_to_bcd(time->day));
+    if (err != ESP_OK) return err;
+    err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_rtc_dev, PCF8563_REG_VL_SECONDS + 4, time->weekday & 0x07U);
+    if (err != ESP_OK) return err;
+    err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_rtc_dev, PCF8563_REG_VL_SECONDS + 5, dec_to_bcd(time->month));
+    if (err != ESP_OK) return err;
     return yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_rtc_dev, PCF8563_REG_VL_SECONDS + 6,
                                  dec_to_bcd((uint8_t)(time->year - 2000U)));
 }
 
 esp_err_t yby_hal_rtc_set_alarm(uint8_t hour, uint8_t minute, bool enable)
 {
+    if (enable && (hour > 23U || minute > 59U)) {
+        return ESP_ERR_INVALID_ARG;
+    }
     if (!s_rtc_online || s_rtc_dev == NULL) {
         return ESP_ERR_INVALID_STATE;
     }

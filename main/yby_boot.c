@@ -103,8 +103,10 @@ static esp_err_t init_nvs_partition(const char *partition_name)
                         : nvs_flash_init_partition(partition_name);
 
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "NVS partition '%s' needs erase (err=%s)",
-                 partition_name ? partition_name : "nvs", esp_err_to_name(err));
+        const char *pname = partition_name ? partition_name : "nvs";
+        ESP_LOGW(TAG, "NVS partition '%s' needs erase (err=%s); BLE bonds/settings will be cleared",
+                 pname, esp_err_to_name(err));
+        yby_telemetry_error("boot", "NVS_ERASED", pname);
         err = (partition_name == NULL)
                   ? nvs_flash_erase()
                   : nvs_flash_erase_partition(partition_name);
