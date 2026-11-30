@@ -1,5 +1,6 @@
 #include "yby_shell.h"
 #include "yby_ble.h"
+#include "yby_diag.h"
 #include "yby_hal.h"
 #include "yby_offline.h"
 #include "yby_power.h"
@@ -17,6 +18,10 @@
 
 static const char *TAG = "yby_shell";
 
+/* Triple PWR short press within 1500 ms triggers safe serial diagnostic suite */
+#define YBY_PWR_DIAG_WINDOW_MS      1500LL
+#define YBY_PWR_DIAG_CLICK_COUNT    3U
+
 static yby_shell_config_t s_cfg = {0};
 static yby_hal_diag_report_t s_boot_diag = {0};
 static QueueHandle_t s_evt_queue = NULL;
@@ -26,6 +31,8 @@ static yby_state_t s_state = YBY_STATE_AWAKE;
 static bool s_silent_mode = false;
 static bool s_ble_linked = false;
 static int64_t s_last_activity_ms = 0;
+static int64_t s_pwr_click_window_start_ms = 0;
+static uint8_t s_pwr_click_count = 0;
 
 static int64_t now_ms(void)
 {
@@ -109,6 +116,19 @@ static void format_telemetry_json(char *out_buf, size_t max_len, void *ctx)
              (unsigned long)qst.dropped_count);
 }
 
+static void format_offline_status_json(char *out_buf, size_t max_len, void *ctx)
+{
+    (void)ctx;
+    yby_offline_stats_t qst = {0};
+    yby_offline_get_stats(&qst);
+    snprintf(out_buf, max_len,
+             "{\"q\":%u,\"cap\":%u,\"drop\":%lu,\"seq\":%lu}",
+             (unsigned)qst.count,
+             (unsigned)qst.capacity,
+             (unsigned long)qst.dropped_count,
+             (unsigned long)qst.next_seq_id);
+}
+
 static esp_err_t offline_ble_tx(const yby_offline_event_t *evt, void *ctx)
 {
     (void)ctx;
@@ -122,8 +142,17 @@ static void sync_offline_queue_if_linked(void)
     }
     size_t sent = 0;
     yby_offline_sync_drain(offline_ble_tx, NULL, &sent);
+
+    yby_offline_stats_t qst = {0};
+    yby_offline_get_stats(&qst);
+    char summary[80];
+    snprintf(summary, sizeof(summary), "{\"drained\":%u,\"remaining\":%u,\"drop\":%lu}",
+             (unsigned)sent, (unsigned)qst.count, (unsigned long)qst.dropped_count);
+    yby_ble_notify_offline_drain_status(summary);
+
     if (sent > 0) {
-        ESP_LOGI(TAG, "Synchronized %u offline event(s) over BLE", (unsigned)sent);
+        ESP_LOGI(TAG, "Synchronized %u offline event(s) over BLE (remaining=%u)",
+                 (unsigned)sent, (unsigned)qst.count);
     }
 }
 
@@ -201,6 +230,37 @@ static void handle_time_sync(const char *iso)
     }
 }
 
+static void handle_pwr_key_short(void)
+{
+    int64_t now = now_ms();
+    if (s_pwr_click_count == 0 || (now - s_pwr_click_window_start_ms) > YBY_PWR_DIAG_WINDOW_MS) {
+        s_pwr_click_window_start_ms = now;
+        s_pwr_click_count = 1;
+    } else {
+        s_pwr_click_count++;
+    }
+
+    if (s_pwr_click_count >= YBY_PWR_DIAG_CLICK_COUNT) {
+        s_pwr_click_count = 0;
+        wake_to_active_session();
+        char summary[128] = {0};
+        yby_diag_run_all(summary, sizeof(summary));
+        yby_ui_show_status_card(summary);
+        if (s_ble_linked) {
+            yby_ble_notify_test_result(summary);
+        }
+        return;
+    }
+
+    if (s_state == YBY_STATE_BODY || s_state == YBY_STATE_SLEEP) {
+        wake_to_active_session();
+        play_haptic_if_allowed(YBY_HAPTIC_CLICK, true);
+    } else {
+        yby_ui_return_home();
+        transition_state(YBY_STATE_BODY);
+    }
+}
+
 /* Subsystem callbacks -> FreeRTOS event queue */
 static void sense_cb(yby_gesture_t gesture, int64_t ts_ms, void *ctx)
 {
@@ -242,10 +302,13 @@ static void ble_on_connected(void *ctx)
     yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
 }
 
-static void ble_on_disconnected(void *ctx)
+static void ble_on_disconnected(int reason, void *ctx)
 {
     (void)ctx;
-    yby_shell_event_t evt = {.type = YBY_EVT_BLE_DISCONNECTED};
+    yby_shell_event_t evt = {
+        .type = YBY_EVT_BLE_DISCONNECTED,
+        .code = reason,
+    };
     yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
 }
 
@@ -274,6 +337,21 @@ static void ble_on_time_sync(const char *iso, void *ctx)
     (void)ctx;
     yby_shell_event_t evt = {.type = YBY_EVT_BLE_TIME_SYNC};
     snprintf(evt.text, sizeof(evt.text), "%s", iso ? iso : "");
+    yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void ble_on_test_cmd(const char *cmd, void *ctx)
+{
+    (void)ctx;
+    yby_shell_event_t evt = {.type = YBY_EVT_BLE_TEST_CMD};
+    snprintf(evt.text, sizeof(evt.text), "%s", cmd ? cmd : "");
+    yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void ble_on_offline_drain_req(void *ctx)
+{
+    (void)ctx;
+    yby_shell_event_t evt = {.type = YBY_EVT_BLE_OFFLINE_DRAIN};
     yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
 }
 
@@ -307,13 +385,7 @@ static void process_event(const yby_shell_event_t *evt)
         case YBY_EVT_POWER: {
             yby_power_event_t pe = (yby_power_event_t)evt->code;
             if (pe == YBY_PWR_EVT_PWR_KEY_SHORT) {
-                if (s_state == YBY_STATE_BODY || s_state == YBY_STATE_SLEEP) {
-                    wake_to_active_session();
-                    play_haptic_if_allowed(YBY_HAPTIC_CLICK, true);
-                } else {
-                    yby_ui_return_home();
-                    transition_state(YBY_STATE_BODY);
-                }
+                handle_pwr_key_short();
             } else if (pe == YBY_PWR_EVT_LOW_BATTERY) {
                 yby_offline_enqueue(YBY_OFFLINE_EVT_SYSTEM, "low_battery");
                 refresh_hud();
@@ -358,6 +430,7 @@ static void process_event(const yby_shell_event_t *evt)
 
         case YBY_EVT_BLE_CONNECTED:
             s_ble_linked = true;
+            s_last_activity_ms = now_ms();
             if (s_state != YBY_STATE_BODY && s_state != YBY_STATE_SLEEP) {
                 transition_state(YBY_STATE_LINKED);
             }
@@ -380,7 +453,7 @@ static void process_event(const yby_shell_event_t *evt)
             break;
 
         case YBY_EVT_BLE_CONFIRM_REQ:
-            /* Critical Rule #9: always require explicit user confirmation on screen */
+            /* Never auto-execute sensitive actions: explicit user tap required */
             wake_to_active_session();
             yby_ui_show_confirmation(evt->id, evt->text);
             play_haptic_if_allowed(YBY_HAPTIC_CONFIRM, true);
@@ -388,6 +461,22 @@ static void process_event(const yby_shell_event_t *evt)
 
         case YBY_EVT_BLE_TIME_SYNC:
             handle_time_sync(evt->text);
+            break;
+
+        case YBY_EVT_BLE_TEST_CMD: {
+            char result_line[128] = {0};
+            s_last_activity_ms = now_ms();
+            yby_diag_run_command(evt->text, result_line, sizeof(result_line));
+            if (s_ble_linked) {
+                yby_ble_notify_test_result(result_line);
+            }
+            break;
+        }
+
+        case YBY_EVT_BLE_OFFLINE_DRAIN:
+            s_last_activity_ms = now_ms();
+            sync_offline_queue_if_linked();
+            refresh_hud();
             break;
 
         default:
@@ -406,7 +495,7 @@ static void shell_task(void *arg)
         if (xQueueReceive(s_evt_queue, &evt, pdMS_TO_TICKS(1000)) == pdTRUE) {
             process_event(&evt);
         } else {
-            /* 1-second periodic housekeeping: clock, local alarms, screen/sleep timeout */
+            /* 1-second periodic housekeeping: clock, alarms, BLE timeout, screen/sleep timeout */
             int64_t now = now_ms();
             yby_rtc_time_t rtc = {0};
             if (yby_hal_rtc_get_time(&rtc) == ESP_OK) {
@@ -416,6 +505,15 @@ static void shell_task(void *arg)
                     yby_ui_show_notification("ALARME", alarm_label);
                     play_haptic_if_allowed(YBY_HAPTIC_ALERT, true);
                     yby_offline_enqueue(YBY_OFFLINE_EVT_LOCAL_ALARM, alarm_label);
+                }
+            }
+
+            if (s_ble_linked && s_cfg.ble_conn_timeout_ms > 0) {
+                int64_t last_ble = yby_ble_get_last_activity_ms();
+                if (last_ble > 0 && (now - last_ble) >= (int64_t)s_cfg.ble_conn_timeout_ms) {
+                    yby_ble_disconnect_timeout();
+                    yby_ui_return_home();
+                    transition_state(YBY_STATE_BODY);
                 }
             }
 
@@ -472,7 +570,10 @@ esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
         .on_notification = ble_on_notification,
         .on_confirm_request = ble_on_confirm_req,
         .on_time_sync = ble_on_time_sync,
+        .on_test_command = ble_on_test_cmd,
+        .on_offline_drain_request = ble_on_offline_drain_req,
         .get_telemetry = format_telemetry_json,
+        .get_offline_status = format_offline_status_json,
     };
     esp_err_t ble_err = yby_ble_init(cfg->device_name, &ble_cbs, NULL);
     if (ble_err != ESP_OK) {
@@ -489,10 +590,11 @@ esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
         return ESP_ERR_NO_MEM;
     }
 
-    ESP_LOGI(TAG, "Shell FSM started (state=%s, screen_timeout=%lums, sleep_timeout=%lums)",
+    ESP_LOGI(TAG, "Shell FSM started (state=%s, screen_timeout=%lums, sleep_timeout=%lums, ble_timeout=%lums)",
              yby_shell_state_str(s_state),
              (unsigned long)s_cfg.screen_timeout_ms,
-             (unsigned long)s_cfg.sleep_timeout_ms);
+             (unsigned long)s_cfg.sleep_timeout_ms,
+             (unsigned long)s_cfg.ble_conn_timeout_ms);
     return ESP_OK;
 }
 

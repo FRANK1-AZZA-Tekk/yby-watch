@@ -83,6 +83,7 @@ void app_main(void)
         .event_queue_len = YBY_SHELL_EVENT_QUEUE_LEN,
         .screen_timeout_ms = YBY_SCREEN_TIMEOUT_MS,
         .sleep_timeout_ms = YBY_SLEEP_TIMEOUT_MS,
+        .ble_conn_timeout_ms = YBY_BLE_CONN_TIMEOUT_MS,
         .task_priority = YBY_TASK_PRIO_SHELL,
         .task_stack_bytes = YBY_TASK_STACK_SHELL,
         .require_mcp_confirm = (YBY_POLICY_REQUIRE_MCP_CONFIRM != 0),

@@ -36,6 +36,7 @@
 /* Power & display timeouts (ms) */
 #define YBY_SCREEN_TIMEOUT_MS        15000U
 #define YBY_SLEEP_TIMEOUT_MS         600000U
+#define YBY_BLE_CONN_TIMEOUT_MS      300000U
 #define YBY_POWER_POLL_MS            5000U
 #define YBY_DEFAULT_BRIGHTNESS_PCT   65U
 

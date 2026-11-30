@@ -49,6 +49,7 @@ typedef struct {
     uint32_t event_queue_len;
     uint32_t screen_timeout_ms;
     uint32_t sleep_timeout_ms;
+    uint32_t ble_conn_timeout_ms;
     uint32_t task_priority;
     uint32_t task_stack_bytes;
     bool require_mcp_confirm;

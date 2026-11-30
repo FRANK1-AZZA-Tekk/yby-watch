@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
@@ -36,6 +37,14 @@ static const ble_uuid128_t s_chr_timesync_uuid =
     BLE_UUID128_INIT(0x79, 0x62, 0x79, 0x04, 0x10, 0x00, 0x40, 0x00,
                      0x80, 0x00, 0x59, 0x42, 0x59, 0x57, 0x00, 0x01);
 
+static const ble_uuid128_t s_chr_test_cmd_uuid =
+    BLE_UUID128_INIT(0x79, 0x62, 0x79, 0x05, 0x10, 0x00, 0x40, 0x00,
+                     0x80, 0x00, 0x59, 0x42, 0x59, 0x57, 0x00, 0x01);
+
+static const ble_uuid128_t s_chr_offline_drain_uuid =
+    BLE_UUID128_INIT(0x79, 0x62, 0x79, 0x06, 0x10, 0x00, 0x40, 0x00,
+                     0x80, 0x00, 0x59, 0x42, 0x59, 0x57, 0x00, 0x01);
+
 static yby_ble_callbacks_t s_cbs = {0};
 static void *s_cb_ctx = NULL;
 static char s_dev_name[24] = "YBY-Watch";
@@ -43,10 +52,24 @@ static uint8_t s_own_addr_type = 0;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_telemetry_val_handle = 0;
 static uint16_t s_confirm_val_handle = 0;
+static uint16_t s_test_cmd_val_handle = 0;
+static uint16_t s_offline_drain_val_handle = 0;
 static char s_last_confirm_reply[40] = "NONE";
+static char s_last_test_result[128] = "IDLE";
+static int64_t s_last_activity_ms = 0;
 static bool s_ble_started = false;
 
 static void start_advertising(void);
+
+static int64_t now_ms(void)
+{
+    return esp_timer_get_time() / 1000LL;
+}
+
+static void mark_ble_activity(void)
+{
+    s_last_activity_ms = now_ms();
+}
 
 static int copy_om_to_str(struct os_mbuf *om, char *dst, size_t dst_len)
 {
@@ -72,6 +95,7 @@ static int gatt_access_telemetry(uint16_t conn_handle,
     (void)conn_handle;
     (void)attr_handle;
     (void)arg;
+    mark_ble_activity();
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         char buf[160] = "{\"status\":\"ok\"}";
         if (s_cbs.get_telemetry != NULL) {
@@ -91,6 +115,7 @@ static int gatt_access_notif(uint16_t conn_handle,
     (void)conn_handle;
     (void)attr_handle;
     (void)arg;
+    mark_ble_activity();
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         char raw[88] = {0};
         int rc = copy_om_to_str(ctxt->om, raw, sizeof(raw));
@@ -119,6 +144,7 @@ static int gatt_access_confirm(uint16_t conn_handle,
     (void)conn_handle;
     (void)attr_handle;
     (void)arg;
+    mark_ble_activity();
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         int rc = os_mbuf_append(ctxt->om, s_last_confirm_reply, strlen(s_last_confirm_reply));
         return (rc == 0) ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
@@ -153,6 +179,7 @@ static int gatt_access_timesync(uint16_t conn_handle,
     (void)conn_handle;
     (void)attr_handle;
     (void)arg;
+    mark_ble_activity();
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         char raw[32] = {0};
         int rc = copy_om_to_str(ctxt->om, raw, sizeof(raw));
@@ -161,6 +188,59 @@ static int gatt_access_timesync(uint16_t conn_handle,
         }
         if (s_cbs.on_time_sync != NULL) {
             s_cbs.on_time_sync(raw, s_cb_ctx);
+        }
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+
+static int gatt_access_test_cmd(uint16_t conn_handle,
+                                uint16_t attr_handle,
+                                struct ble_gatt_access_ctxt *ctxt,
+                                void *arg)
+{
+    (void)conn_handle;
+    (void)attr_handle;
+    (void)arg;
+    mark_ble_activity();
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        int rc = os_mbuf_append(ctxt->om, s_last_test_result, strlen(s_last_test_result));
+        return (rc == 0) ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        char raw[48] = {0};
+        int rc = copy_om_to_str(ctxt->om, raw, sizeof(raw));
+        if (rc != 0) {
+            return rc;
+        }
+        if (s_cbs.on_test_command != NULL) {
+            s_cbs.on_test_command(raw, s_cb_ctx);
+        }
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+
+static int gatt_access_offline_drain(uint16_t conn_handle,
+                                     uint16_t attr_handle,
+                                     struct ble_gatt_access_ctxt *ctxt,
+                                     void *arg)
+{
+    (void)conn_handle;
+    (void)attr_handle;
+    (void)arg;
+    mark_ble_activity();
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        char buf[96] = "{\"q\":0,\"drop\":0}";
+        if (s_cbs.get_offline_status != NULL) {
+            s_cbs.get_offline_status(buf, sizeof(buf), s_cb_ctx);
+        }
+        int rc = os_mbuf_append(ctxt->om, buf, strlen(buf));
+        return (rc == 0) ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        if (s_cbs.on_offline_drain_request != NULL) {
+            s_cbs.on_offline_drain_request(s_cb_ctx);
         }
         return 0;
     }
@@ -194,6 +274,18 @@ static const struct ble_gatt_svc_def s_gatt_svcs[] = {
                 .access_cb = gatt_access_timesync,
                 .flags = BLE_GATT_CHR_F_WRITE,
             },
+            {
+                .uuid = &s_chr_test_cmd_uuid.u,
+                .access_cb = gatt_access_test_cmd,
+                .val_handle = &s_test_cmd_val_handle,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_NOTIFY,
+            },
+            {
+                .uuid = &s_chr_offline_drain_uuid.u,
+                .access_cb = gatt_access_offline_drain,
+                .val_handle = &s_offline_drain_val_handle,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_NOTIFY,
+            },
             {0},
         },
     },
@@ -207,27 +299,40 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         case BLE_GAP_EVENT_CONNECT:
             if (event->connect.status == 0) {
                 s_conn_handle = event->connect.conn_handle;
-                ESP_LOGI(TAG, "BLE linked (conn_handle=%u)", (unsigned)s_conn_handle);
+                mark_ble_activity();
+                ESP_LOGI(TAG, "[BLE_EVENT] TYPE=CONNECT status=0 conn_handle=%u dev=%s",
+                         (unsigned)s_conn_handle, s_dev_name);
                 if (s_cbs.on_connected != NULL) {
                     s_cbs.on_connected(s_cb_ctx);
                 }
             } else {
+                ESP_LOGW(TAG, "[BLE_EVENT] TYPE=CONNECT_FAIL status=%d restarting_adv=1",
+                         event->connect.status);
                 s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
                 start_advertising();
             }
             break;
 
         case BLE_GAP_EVENT_DISCONNECT:
-            ESP_LOGI(TAG, "BLE disconnected (reason=%d)", event->disconnect.reason);
+            ESP_LOGI(TAG, "[BLE_EVENT] TYPE=DISCONNECT reason=%d conn_handle=%u restarting_adv=1",
+                     event->disconnect.reason, (unsigned)event->disconnect.conn.conn_handle);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             if (s_cbs.on_disconnected != NULL) {
-                s_cbs.on_disconnected(s_cb_ctx);
+                s_cbs.on_disconnected(event->disconnect.reason, s_cb_ctx);
             }
             start_advertising();
             break;
 
         case BLE_GAP_EVENT_ADV_COMPLETE:
+            ESP_LOGI(TAG, "[BLE_EVENT] TYPE=ADV_COMPLETE reason=%d restarting_adv=1",
+                     event->adv_complete.reason);
             start_advertising();
+            break;
+
+        case BLE_GAP_EVENT_CONN_UPDATE:
+            mark_ble_activity();
+            ESP_LOGI(TAG, "[BLE_EVENT] TYPE=CONN_UPDATE status=%d conn_handle=%u",
+                     event->conn_update.status, (unsigned)event->conn_update.conn_handle);
             break;
 
         default:
@@ -264,7 +369,7 @@ static void start_advertising(void)
     if (rc != 0 && rc != BLE_HS_EALREADY) {
         ESP_LOGW(TAG, "ble_gap_adv_start failed rc=%d", rc);
     } else {
-        ESP_LOGI(TAG, "BLE advertising started as '%s'", s_dev_name);
+        ESP_LOGI(TAG, "[BLE_EVENT] TYPE=ADV_START dev=%s", s_dev_name);
     }
 }
 
@@ -280,7 +385,7 @@ static void ble_on_sync(void)
 
 static void ble_on_reset(int reason)
 {
-    ESP_LOGW(TAG, "NimBLE host reset (reason=%d)", reason);
+    ESP_LOGW(TAG, "[BLE_EVENT] TYPE=HOST_RESET reason=%d", reason);
 }
 
 static void nimble_host_task(void *param)
@@ -318,22 +423,40 @@ esp_err_t yby_ble_init(const char *device_name, const yby_ble_callbacks_t *cbs, 
 
     int rc = ble_gatts_count_cfg(s_gatt_svcs);
     if (rc != 0) {
+        ESP_LOGE(TAG, "ble_gatts_count_cfg failed rc=%d", rc);
         return ESP_FAIL;
     }
     rc = ble_gatts_add_svcs(s_gatt_svcs);
     if (rc != 0) {
+        ESP_LOGE(TAG, "ble_gatts_add_svcs failed rc=%d", rc);
         return ESP_FAIL;
     }
 
     nimble_port_freertos_init(nimble_host_task);
     s_ble_started = true;
-    ESP_LOGI(TAG, "NimBLE BLE-first stack started (%s)", s_dev_name);
+    ESP_LOGI(TAG, "NimBLE BLE-first stack started (%s, 6 GATT characteristics)", s_dev_name);
     return ESP_OK;
 }
 
 bool yby_ble_is_connected(void)
 {
     return (s_conn_handle != BLE_HS_CONN_HANDLE_NONE);
+}
+
+int64_t yby_ble_get_last_activity_ms(void)
+{
+    return s_last_activity_ms;
+}
+
+esp_err_t yby_ble_disconnect_timeout(void)
+{
+    if (!yby_ble_is_connected()) {
+        return ESP_OK;
+    }
+    ESP_LOGW(TAG, "[BLE_EVENT] TYPE=TIMEOUT conn_handle=%u action=terminate",
+             (unsigned)s_conn_handle);
+    int rc = ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+    return (rc == 0) ? ESP_OK : ESP_FAIL;
 }
 
 static esp_err_t send_notify(uint16_t val_handle, const char *payload)
@@ -346,6 +469,9 @@ static esp_err_t send_notify(uint16_t val_handle, const char *payload)
         return ESP_ERR_NO_MEM;
     }
     int rc = ble_gatts_notify_custom(s_conn_handle, val_handle, om);
+    if (rc == 0) {
+        mark_ble_activity();
+    }
     return (rc == 0) ? ESP_OK : ESP_FAIL;
 }
 
@@ -361,6 +487,19 @@ esp_err_t yby_ble_notify_confirm_reply(uint32_t req_id, bool approved)
     return send_notify(s_confirm_val_handle, s_last_confirm_reply);
 }
 
+esp_err_t yby_ble_notify_test_result(const char *result_line)
+{
+    if (result_line != NULL) {
+        snprintf(s_last_test_result, sizeof(s_last_test_result), "%s", result_line);
+    }
+    return send_notify(s_test_cmd_val_handle, s_last_test_result);
+}
+
+esp_err_t yby_ble_notify_offline_drain_status(const char *status_json)
+{
+    return send_notify(s_offline_drain_val_handle, status_json);
+}
+
 esp_err_t yby_ble_send_offline_event(const yby_offline_event_t *evt)
 {
     if (evt == NULL) {
@@ -369,5 +508,5 @@ esp_err_t yby_ble_send_offline_event(const yby_offline_event_t *evt)
     char frame[112];
     snprintf(frame, sizeof(frame), "{\"seq\":%lu,\"type\":%u,\"data\":\"%s\"}",
              (unsigned long)evt->seq_id, (unsigned)evt->type, evt->payload);
-    return send_notify(s_telemetry_val_handle, frame);
+    return send_notify(s_offline_drain_val_handle, frame);
 }
