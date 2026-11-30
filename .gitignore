@@ -1,0 +1,34 @@
+# ESP-IDF build artifacts
+build/
+sdkconfig
+sdkconfig.old
+sdkconfig.ci
+dependencies.lock
+managed_components/
+
+# Python / tooling
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Local secrets & environment files
+.env
+.env.*
+*.pem
+*.key
+*.crt
+
+# Serial / bench capture logs
+*.log
+*.pcap
+*.csv
+!docs/*.csv
