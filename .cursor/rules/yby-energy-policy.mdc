@@ -1,0 +1,51 @@
+---
+description: "FSM energy states, radio policy, sleep/wake policies, display timeout and real power measurement rules"
+globs:
+  - "components/yby_power/**"
+  - "components/yby_sense/**"
+  - "components/yby_shell/**"
+  - "components/yby_hal/**"
+  - "main/**"
+  - "docs/power-budget.md"
+alwaysApply: false
+---
+
+# YBY Energy Policy — FSM, Rádios, Sleep e Medição
+
+## Estados Operacionais da FSM (`components/yby_shell/include/yby_shell.h`, `components/yby_power/include/yby_power.h`)
+Não quebrar nem remover nenhum dos 5 estados canônicos da FSM:
+1. **`BODY`**: tela apagada (`ALDO2=OFF`, display em sleep), IMU BMA423 monitorando gestos/movimento, BLE em advertising de baixo duty-cycle aguardando wake ou conexão.
+2. **`AWAKE`**: tela ativa no brilho configurado (`YBY_DEFAULT_BRIGHTNESS_PCT`), interface responsiva a toque e botão físico.
+3. **`LINKED`**: conexão BLE ativa e autenticada com o smartphone, tela ligada durante interação/notificação/confirmação, sincronização da fila offline.
+4. **`OFFLINE`**: sem link BLE ativo durante interação; eventos locais e notificações pendentes são enfileirados em NVS (`components/yby_offline/`) com atualização visível na HUD.
+5. **`SLEEP`**: inatividade prolongada (`YBY_SLEEP_TIMEOUT_MS`) ou detecção de sono (`YBY_SLEEP_DETECTION_MS`); entra em baixo consumo com wake exclusivo por evento válido.
+
+## Política de Rádios no MVP v0.1
+- **BLE (NimBLE)**: único rádio ativo (canal principal BLE-first), respeitando timeouts de conexão (`YBY_BLE_CONN_TIMEOUT_MS=300000 ms`) e janela física de pareamento (`YBY_BLE_PAIRING_WINDOW_MS=60000 ms`).
+- **LoRa SX1262**: desligado permanentemente (`ALDO4=OFF`, `YBY_POLICY_LORA_ENABLED=0`).
+- **GNSS**: desligado permanentemente (`BLDO1=OFF`, `DC3=OFF`, `YBY_POLICY_GNSS_ENABLED=0`).
+- **Wi-Fi**: proibido e desabilitado (`YBY_POLICY_WIFI_ENABLED=0`).
+- **Microfone PDM**: desligado continuamente (`YBY_POLICY_MIC_CONTINUOUS=0`); nenhum gesto ou wake pode ativar áudio/microfone.
+
+## Política de Light Sleep e Deep Sleep (`components/yby_power/src/yby_power.c`)
+- **Light Sleep**: permitido após entrada em `SLEEP` quando a bateria/FSM exigir resposta rápida mantendo estado em RAM; desligar `ALDO2`, `BLDO2` e display antes de dormir e restaurar após wake.
+- **Deep Sleep**: antes de chamar `esp_deep_sleep_start()`, é obrigatório:
+  1. Persistir fila offline em NVS (`yby_offline_flush_nvs()`).
+  2. Desligar `ALDO2`, `ALDO3` (quando aplicável), `ALDO4`, `BLDO1`, `BLDO2` e `DC3`.
+  3. Isolar GPIOs SPI/I2C/LoRa/GNSS (`yby_hal_isolate_pins_for_deep_sleep()`).
+  4. Configurar fontes de wake `EXT1` válidas.
+- **Bloqueio em Safe Mode**: se `PMU_AXP2101` falhar no boot, `yby_power_set_deep_sleep_blocked(true)` impede deep sleep e registra `[YBY_ERROR] component=pmu code=DEEP_SLEEP_BLOCKED` (`components/yby_shell/src/yby_safe_mode.c`).
+
+## Política de Wake (IMU e Botão Físico)
+- **Wake por IMU (`BMA423 INT1`, `GPIO14`)**: configurado no driver `yby_hal_imu_bma423.c` com interrupção mapeada e polaridade compatível (`ANY_LOW` se compartilhado em `EXT1`), respeitando `YBY_GESTURE_DEBOUNCE_MS` (`700 ms`) em `yby_sense.c`.
+- **Wake por Botão (`AXP2101 PMU_INT`, `GPIO21`)**: diferenciar via `AXP_REG_IRQ_STAT` evento real de tecla PWR (`PKEY_SHORT`/`PKEY_LONG`) de eventos de VBUS/carregamento, evitando falsos cliques.
+- **Gestos em `AWAKE`/`BODY`**: `RAISE_WRIST` acorda tela (`BODY/SLEEP -> AWAKE/OFFLINE`); `WRIST_TWIST` retorna para Home; `DOUBLE_TAP` aciona confirmação/ação contextual; `INACTIVITY` retorna a `BODY`.
+
+## Política de Tela
+- Timeout padrão de tela ativa: `YBY_SCREEN_TIMEOUT_MS` (`15000 ms`) em `main/yby_config.h`, reiniciado por toque, gesto ou interação BLE válida.
+- Não desligar tela durante exibição ativa de passkey de pareamento ou confirmação MCP pendente sem tratar o estado da janela/rejeição explicitamente.
+- Sempre contabilizar `session_time_ms` e `screen_active_ms` via `yby_telemetry` para correlação com medições em bancada.
+
+## Política de Medição de Consumo
+- **Regra inviolável**: nunca otimizar consumo ou alterar frequências/intervalos de clock, polling ou advertising sem antes medir o baseline real com instrumento (Nordic PPK2, multímetro em série ou medidor USB para triagem).
+- Nunca inventar números de corrente em `docs/power-budget.md`; preencher a tabela de medições reais somente após captura em hardware físico por pelo menos `60 s` por estado.

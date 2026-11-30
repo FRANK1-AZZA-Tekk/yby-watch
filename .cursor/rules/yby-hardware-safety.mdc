@@ -1,0 +1,52 @@
+---
+description: "Hardware safety, pin map, I2C buses, AXP2101 rails, disabled peripherals and physical validation rules for LilyGO T-Watch S3 Plus"
+alwaysApply: true
+---
+
+# YBY Hardware Safety — LilyGO T-Watch S3 Plus LoRa (SX1262)
+
+## Mapa Oficial de Pinos e Barramentos
+Fonte única no código: `components/yby_hal/include/yby_pins.h` e `docs/hardware-map.md`.
+- **I2C Geral (`I2C_NUM_0`, 400 kHz, mutex em `yby_hal_bus.c`)**: `SDA=GPIO10`, `SCL=GPIO11`.
+  - Dispositivos 7-bit: BMA423 (`0x19`), AXP2101 (`0x34`), PCF8563 (`0x51`), DRV2605 (`0x5A`).
+- **I2C Touch (`I2C_NUM_1`, 400 kHz dedicado)**: `SDA=GPIO39`, `SCL=GPIO40`, `INT=GPIO16`, `RST=-1 (NC)`.
+  - Dispositivo 7-bit: FT6336U (`0x38`).
+- **Interrupções**: `PMU_INT=GPIO21`, `IMU_INT=GPIO14`, `RTC_INT=GPIO17`, `TOUCH_INT=GPIO16`.
+- **Display ST7789V3 (`SPI2_HOST`, 240x240)**: `CS=GPIO12`, `MOSI=GPIO13`, `MISO=-1 (NC)`, `SCK=GPIO18`, `DC=GPIO38`, `RST=-1 (NC)`, `BL=GPIO45 (LEDC PWM)`.
+- **Áudio MAX98357A (`I2S_NUM_0`, standby no MVP)**: `BCLK=GPIO48`, `WCLK=GPIO15`, `DOUT=GPIO46`.
+- **Botão / IR**: `BOOT_BTN=GPIO0`, `IR_TX=GPIO2`.
+- **Proibições absolutas**:
+  - Não inventar pinos nem endereços I2C.
+  - Não alterar nenhum pino de `yby_pins.h` sem evidência na documentação oficial **e** validação em hardware real.
+  - Zero chamadas `gpio_*` fora de `components/yby_hal/`.
+
+## Alertas Críticos de Hardware
+1. **FT6336U sem pino RESET (`NC`)**: nunca enviar comando I2C de sleep isolado ao FT6336U (`components/yby_hal/src/yby_hal_touch_ft6336.c`), pois o touch fica irrecuperável sem desligar/religar `ALDO3` ou resetar a placa.
+2. **Limite de carga da bateria LiPo**: nunca ultrapassar `125 mA` de corrente constante no AXP2101 (`YBY_PMU_CHARGE_CURRENT_MA` em `main/yby_config.h`; aviso LilyGO `< 130 mA`). Confirmar tensão nominal (`4,2 V` vs `4,35 V`) na célula física antes de alterar.
+3. **Duas revisões de alimentação do GNSS**: manter `BLDO1=OFF` **e** `DC3=OFF` simultaneamente no AXP2101.
+4. **Anti-back-powering LoRa e Display**: manter pinos LoRa em alta impedância quando `ALDO4=OFF` e isolar pinos SPI/DC/BL antes de cortar `ALDO2`/`ALDO3` em deep sleep (`yby_hal_isolate_pins_for_deep_sleep` em `yby_hal.c`).
+5. **Polaridade de `EXT1` (`ANY_LOW`)**: `PMU_INT` (`GPIO21`) e `TOUCH_INT` (`GPIO16`) são ativos em nível BAIXO; `BMA423 INT1` (`GPIO14`) precisa ser configurado como ativo-BAIXO open-drain para compartilhamento em `EXT1 (ANY_LOW)`.
+6. **PSRAM (`QSPI` vs `OCT`)**: manter `CONFIG_SPIRAM_MODE_QUAD=y` (`sdkconfig.defaults`) até que `[PSRAM_DIAG]` em `main/yby_boot.c` ou `esptool flash_id` em bancada comprove o chip físico. Nunca trocar automaticamente em runtime.
+
+## Regras de PMU AXP2101 (`components/yby_hal/src/yby_hal_pmu_axp2101.c`)
+- Nunca desligar `DC1` (alimentação do ESP32-S3).
+- Manter `ALDO4=OFF`, `BLDO1=OFF`, `DC3=OFF`, `DLDO1/2=OFF`, `DC2/4/5=OFF`, `ALDO1=OFF`.
+- Manter `VBACKUP` habilitado para o RTC PCF8563; ligar `BLDO2` para habilitar o DRV2605 e `ALDO2`/`ALDO3` conforme política de display/touch.
+- Sempre checar retorno I2C em leituras/escritas críticas do PMU e distinguir a causa real em `IRQ_STAT` antes de emitir evento de botão PWR.
+- Em falha de PMU no boot, bloquear deep sleep via `yby_power_set_deep_sleep_blocked(true)`.
+
+## Regras de Display, Touch, IMU, RTC e Haptics
+- **ST7789V3 (`yby_hal_disp_st7789.c`)**: coordenar sleep/wake de display com `yby_ui` e `ALDO2` sem perder o brilho configurado e respeitando `SLPIN`/`DISPOFF`.
+- **FT6336U (`yby_hal_touch_ft6336.c`)**: usar barramento exclusivo `I2C_NUM_1`; não enviar sleep I2C.
+- **BMA423 (`yby_hal_imu_bma423.c`)**: validar `chip_id=0x13`; configurar feature/mapeamento de interrupção em `INT1` antes de usar `GPIO14` como fonte de wake.
+- **PCF8563 (`yby_hal_rtc_pcf8563.c`)**: desabilitar `CLKOUT` no boot (`0x0D=0x00`) e validar faixa de data/hora antes de gravar BCD.
+- **DRV2605 (`yby_hal_haptic_drv2605.c`)**: garantir `BLDO2=ON`, usar biblioteca ERM e sequenciador hardware `WAVESEQ1..8` não bloqueante.
+
+## Periféricos Desligados por Política no MVP
+- **LoRa SX1262 (`yby_hal_lora_sx1262.c`)**: `ALDO4=OFF`, pinos `GPIO1, 3, 4, 5, 7, 8, 9` não inicializados e mantidos em alta impedância; reportar `DISABLED_BY_POLICY`.
+- **GNSS MIA-M10Q / LS550G (`yby_hal_gnss_m10q.c`)**: `BLDO1=OFF` e `DC3=OFF`, `UART_NUM_1` (`GPIO41, 42`) não inicializada; reportar `DISABLED_BY_POLICY`.
+- **Microfone PDM SPM1423HM4H-B (`yby_hal_mic_pdm.c`)**: `GPIO44, 47` não inicializados, sem stream contínuo; reportar `DISABLED_BY_POLICY`.
+
+## Validação Física Obrigatória
+- Nenhum periférico pode ser marcado como validado apenas por build limpo ou código compilado.
+- Toda validação física exige log serial real capturado em bancada com `test/scripts/parse_boot_diag.py` (`PASS`) e registro com SHA/evidências em `docs/bench-tests.md`.

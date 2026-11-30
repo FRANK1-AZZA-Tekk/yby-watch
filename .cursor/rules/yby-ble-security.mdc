@@ -1,0 +1,44 @@
+---
+description: "BLE NimBLE security rules: LE Secure Connections, NVS bonding, RPA, physical pairing, encrypted GATT and explicit MCP confirmation"
+globs:
+  - "components/yby_shell/**"
+  - "components/yby_offline/**"
+  - "main/**"
+  - "sdkconfig.defaults"
+  - "partitions.csv"
+alwaysApply: false
+---
+
+# YBY BLE Security — NimBLE, Bonding, RPA e Confirmação MCP
+
+## LE Secure Connections (LESC)
+- Obrigatório `CONFIG_BT_NIMBLE_SM_SC=y`, `CONFIG_BT_NIMBLE_SM_SC_ONLY=1` e `CONFIG_BT_NIMBLE_SM_LEGACY=n` em `sdkconfig.defaults`.
+- No host NimBLE (`components/yby_shell/src/yby_ble.c`), manter `ble_hs_cfg.sm_sc = 1`, `sm_mitm = 1`, `sm_bonding = 1`, `sm_io_cap = BLE_SM_IO_CAP_DISP_ONLY` (relógio exibe o PIN).
+- Nunca aceitar pareamento Legacy Pairing ou fallback Just Works sem MITM.
+
+## Bonding Persistente e Privacidade (RPA)
+- Persistir chaves de bonding em NVS via `CONFIG_BT_NIMBLE_NVS_PERSIST=y` e `ble_store_config_init()` (`yby_ble.c`).
+- Nunca apagar automaticamente toda a partição `nvs` (`nvs_flash_erase()`) em produção sem registrar evento crítico/diagnóstico, pois apaga os bonds BLE e contadores persistentes (`main/yby_boot.c`).
+- Endereçamento privado resolvível (**RPA**) obrigatório (`BLE_OWN_ADDR_RPA_PUBLIC_DEFAULT`, `CONFIG_BT_NIMBLE_RPA_TIMEOUT=900`); se a configuração de RPA falhar no `ble_on_sync`, reportar erro explícito e não operar silenciosamente sem privacidade.
+
+## Pareamento Físico, PIN de 6 Dígitos e Timeout
+- Pareamento com novos dispositivos **bloqueado por padrão** (`s_pairing_window_open == false`); tentativas sem janela aberta devem ser rejeitadas com `[YBY_ERROR] component=ble code=PAIRING_LOCKED`.
+- Abertura da janela de pareamento exige ação física intencional no relógio: **2 cliques curtos consecutivos no botão PWR** (`yby_shell.c`), abrindo janela de **`60 s`** (`YBY_BLE_PAIRING_WINDOW_MS`).
+- Exibir **PIN de 6 dígitos** (`BLE_SM_IOACT_DISP`) na tela do relógio e gerar novo PIN a cada tentativa/sessão de pareamento (nunca reutilizar passkey após falha).
+- Garantir que o timeout de tela (`15 s`) não oculte a passkey enquanto a janela de pareamento (`60 s`) estiver ativa.
+- Encerrar automaticamente a janela ao expirar o timeout ou após conclusão do bonding.
+
+## Timeout de Conexão e Reconexão
+- Conexão inativa ou não autenticada deve respeitar `YBY_BLE_CONN_TIMEOUT_MS` (`300000 ms` para link ocioso; conexões não autenticadas devem expirar rapidamente para evitar ocupação do único slot `MAX_CONNECTIONS=1`).
+- Só transicionar a FSM para `YBY_STATE_LINKED` e drenar a fila offline após `BLE_GAP_EVENT_ENC_CHANGE` com link **criptografado e autenticado** (`encrypted && authenticated`), nunca apenas no `CONNECT` inicial.
+- Após desconexão, reiniciar advertising automaticamente para permitir reconexão transparente de peer já pareado via bond/RPA sem reabrir janela de pareamento.
+
+## GATT Criptografado e Concorrência
+- Todas as 6 características do serviço `YBY-Watch` (Telemetria, Notificação, Confirmação MCP, Sincronização de Hora, Comando de Teste e Drenagem Offline em `yby_ble.c`) devem exigir link criptografado/autenticado tanto nas flags da tabela GATT (`_READ_ENC` / `_WRITE_ENC` ou `_AUTHEN`) quanto em runtime antes de ler/gravar/notificar.
+- Proteger estado compartilhado entre `nimble_host_task` e `shell_task` (`s_conn_handle`, flags de segurança, passkey, buffers) com mutex ou primitiva atômica; nunca acessar estado BLE sem sincronização.
+- Sanitizar/escapar payloads serializados em JSON (como `evt->payload` em `yby_ble_send_offline_event`) e validar faixas de data/hora recebidas na característica de Time Sync antes de gravar no PCF8563.
+
+## Confirmação MCP e Ações Sensíveis
+- `YBY_POLICY_REQUIRE_MCP_CONFIRM = 1` (`main/yby_config.h`) é inviolável.
+- Toda requisição na característica de Confirmação MCP deve exibir ação, alvo e parâmetros na `Confirmation Screen` (`components/yby_ui/src/yby_ui_screens.c`) e aguardar toque explícito do usuário (`CONFIRMAR` -> `APPROVED:<id>` ou `CANCELAR` -> `REJECTED:<id>`).
+- **Proibição absoluta**: nunca responder `APPROVED` automaticamente por timeout, gesto passivo, reconexão ou erro de UI; em caso de perda de foco ou preempção crítica, rejeitar explicitamente ou preservar estado seguro.

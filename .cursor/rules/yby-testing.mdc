@@ -1,0 +1,50 @@
+---
+description: "Unity component tests, Python boot parser tests, policy/offline/BLE/FSM/energy test requirements and acceptance criteria"
+globs:
+  - "components/*/test/**"
+  - "test/**"
+  - ".github/workflows/**"
+  - "docs/bench-tests.md"
+  - "docs/gesture-calibration.md"
+alwaysApply: false
+---
+
+# YBY Testing — Unity, Python, Políticas e Critérios de Aceite
+
+## Estrutura de Testes Existente
+- **Testes Unity por componente**:
+  - `components/yby_hal/test/test_yby_hal.c`
+  - `components/yby_power/test/test_yby_power.c`
+  - `components/yby_sense/test/test_yby_sense.c`
+  - `components/yby_ui/test/test_yby_ui.c`
+  - `components/yby_shell/test/test_yby_shell.c`
+  - `components/yby_offline/test/test_yby_offline.c`
+  - Adicionar `components/yby_telemetry/test/` ao expandir cobertura de telemetria.
+- **Testes de hardware integrados e diagnóstico seguro**: `test/hardware/test_yby_core.c` e `components/yby_shell/src/yby_diag.c` (`[YBY_TEST]`).
+- **Testes Python e parser de boot**: `test/scripts/parse_boot_diag.py` e `test/scripts/test_parse_boot_diag.py`.
+
+## Regras para Testes Unity e Python
+- Manter cada suíte Unity alinhada com a implementação real (ex.: strings exatas retornadas por `yby_sense_gesture_str` em `components/yby_sense/src/yby_sense.c` e compatibilidade sem asserts 64-bit não habilitados no Unity padrão).
+- Toda alteração em lógica de componente deve atualizar ou acrescentar casos na suíte Unity correspondente cobrindo caminho nominal, fronteiras de erro, degradação e recuperação.
+- Sempre executar `python3 -m unittest discover -s test/scripts -v` após tocar em `main/yby_boot.c`, `test/scripts/` ou formato `[BOOT_INFO]` / `[PSRAM_DIAG]` / `[BOOT_DIAG]`.
+
+## Cobertura Obrigatória por Domínio
+1. **Parser de Boot (`parse_boot_diag.py`)**:
+   - Exigir `[BOOT_INFO]`, `[PSRAM_DIAG]` e todos os 10 itens `[BOOT_DIAG]` esperados.
+   - Falhar em qualquer periférico obrigatório (`PMU_AXP2101`, `DISPLAY_ST7789`, `TOUCH_FT6336`, `IMU_BMA423`, `RTC_PCF8563`, `HAPTIC_DRV2605`) com status `FAIL`.
+   - Falhar se `LORA_SX1262`, `GNSS_M10Q` ou `MIC_PDM` estiver diferente de `DISABLED_BY_POLICY`.
+2. **Testes de Política**:
+   - Confirmar `YBY_POLICY_LORA_ENABLED == 0`, `YBY_POLICY_GNSS_ENABLED == 0`, `YBY_POLICY_WIFI_ENABLED == 0`, `YBY_POLICY_MIC_CONTINUOUS == 0`, `YBY_POLICY_REQUIRE_MCP_CONFIRM == 1`.
+   - Confirmar zero chamadas `gpio_*` fora de `components/yby_hal/` e zero `esp_wifi_init` em `build/yby-watch.map`.
+3. **Testes de Fila Offline (`yby_offline`)**:
+   - Enfileiramento FIFO circular, limite `YBY_OFFLINE_QUEUE_CAPACITY=64`, contabilização explícita de `dropped_count`, persistência entre reboots em NVS (`offline`) e drenagem ordenada no BLE.
+4. **Testes de BLE (`yby_ble` + Teste 8 em `docs/bench-tests.md`)**:
+   - Bloqueio de pareamento com janela fechada (`PAIRING_LOCKED`), janela física de `60 s` por 2 cliques PWR, LE Secure Connections com passkey de 6 dígitos, bonding NVS após reboot, RPA, rejeição de leitura/escrita sem criptografia e resposta MCP somente após toque explícito.
+5. **Testes de FSM (`yby_shell` + Teste 10)**:
+   - Transições válidas entre `BODY`, `AWAKE`, `LINKED`, `OFFLINE` e `SLEEP`, timeout de tela (`15 s`) e proteção contra travamento de watchdog / Safe Mode.
+6. **Testes de Energia (`yby_power` + Teste 11 + `docs/power-budget.md`)**:
+   - Conferir `ALDO4=0`, `BLDO1=0`, `DC3=0`, carga `<= 125 mA` e medir corrente média e pico reais em `AWAKE`, `BODY`, `LINKED`, `OFFLINE` e `SLEEP` por `>= 60 s` cada antes de qualquer otimização.
+
+## Critérios de Aceite
+- **Build & CI**: `idf.py build` sem erros, `.github/workflows/build.yml` verde (YAML, Python unittest, HAL isolation, paleta 6 cores, presença Unity, zero `esp_wifi_init`).
+- **Bancada Física**: `parse_boot_diag.py` retorna exit code `0` (`PASS`), todos os 11 itens de `docs/bench-tests.md` com log real anexado e `docs/power-budget.md` preenchido com medições reais instrumentadas.

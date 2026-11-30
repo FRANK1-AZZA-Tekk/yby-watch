@@ -1,0 +1,44 @@
+---
+description: "Versioning, CHANGELOG, release notes, tags, rollback and physical validation gate for YBY Watch releases"
+globs:
+  - "CHANGELOG.md"
+  - "docs/release-notes.md"
+  - ".github/workflows/**"
+  - "main/yby_config.h"
+  - "partitions.csv"
+  - "sdkconfig.defaults"
+alwaysApply: false
+---
+
+# YBY Release — Versionamento, Rollback e Gate de Tags
+
+## Versionamento Consistente
+- Manter sincronizados:
+  - `YBY_FW_VERSION` em `main/yby_config.h` (e `PROJECT_VER` em `CMakeLists.txt` quando definido).
+  - Entrada correspondente no `CHANGELOG.md` (formato Keep a Changelog).
+  - Documento `docs/release-notes.md`.
+  - Expectativas de versão nos testes (`test/scripts/test_parse_boot_diag.py`) quando aplicável.
+- Seguir padrão de tag de release do projeto: `watch-v<MAJOR>.<MINOR>.<PATCH>[-<prerelease>]` (ex.: `watch-v0.1.0-alpha`), conforme gatilho `"watch-v*"` em `.github/workflows/build.yml`.
+
+## CHANGELOG e Release Notes
+- Toda alteração relevante de comportamento, contrato BLE, política de energia, UI ou diagnóstico deve atualizar `CHANGELOG.md` na mesma entrega.
+- `docs/release-notes.md` deve conter explicitamente:
+  - Hardware alvo, versão do ESP-IDF (`v5.4.1`) e status de validação física (`Pendente` vs `Validado em bancada`).
+  - Instruções exatas de flash (fonte e artifact de CI com offsets `0x0`, `0x8000`, `0x30000` compatíveis com `partitions.csv` e `build/flash_args`).
+  - Instruções de rollback e backup preventivo da flash de fábrica.
+  - Status dos 10+ periféricos e limitações conhecidas (sem omitir recursos desligados por política).
+
+## Rollback Seguro
+- Sempre documentar e preservar procedimento de backup pré-flash (`esptool read_flash 0x0 0x1000000`) e restauração (`write_flash 0x0`) antes do primeiro flash em placa nova.
+- Para rollback entre versões do YBY Watch, manter compatibilidade de partições em `partitions.csv` (`nvs` em `0x9000`, `factory` em `0x30000`, `offline` em `0x400000`) ou instruir explicitamente `idf.py erase-flash` quando houver quebra incompatível de layout NVS.
+
+## Critérios para Tag Alpha (`watch-v0.1.0-alpha` e futuras)
+Antes de criar e publicar qualquer tag `watch-v*`:
+1. Build limpo ESP-IDF v5.4.1 para `esp32s3` com `idf.py build` concluído sem erros e binários (`yby-watch.bin`, `bootloader.bin`, `partition-table.bin`, `flash_args`) verificados.
+2. Todos os gates estáticos e testes Python aprovados (`test/scripts/test_parse_boot_diag.py`, isolamento HAL, paleta 6 cores, zero `esp_wifi_init`).
+3. Suítes Unity compilando e sem discrepâncias conhecidas contra as APIs dos componentes.
+4. `CHANGELOG.md`, `docs/release-notes.md` e `main/yby_config.h` consistentes quanto à versão e escopo MVP.
+
+## Proibição Absoluta de Tag Final ou "Validada" Sem Hardware Real
+- **É proibido** criar tag de release considerada validada em produção/bancada (ou remover o status `Pendente` de `docs/release-notes.md` e `docs/bench-tests.md`) **sem log serial real do LilyGO T-Watch S3 Plus físico**.
+- Toda validação física exige evidência real: saída `PASS` de `test/scripts/parse_boot_diag.py`, logs `[YBY_TEST]` dos 10 testes em `docs/bench-tests.md`, confirmação de pareamento BLE real e medições reais preenchidas em `docs/power-budget.md`.
