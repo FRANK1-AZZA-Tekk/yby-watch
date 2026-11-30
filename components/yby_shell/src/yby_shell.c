@@ -18,8 +18,13 @@
 
 static const char *TAG = "yby_shell";
 
-/* Triple PWR short press within 1500 ms triggers safe serial diagnostic suite */
-#define YBY_PWR_DIAG_WINDOW_MS      1500LL
+/* Multi-click PWR gesture windows:
+ * 1 click  -> immediate wake (from BODY/SLEEP) or sleep to BODY
+ * 2 clicks -> open physical BLE pairing window (LE SC + Bonding)
+ * 3 clicks -> run safe serial diagnostic suite ([YBY_TEST])
+ */
+#define YBY_PWR_MULTI_SETTLE_MS     650LL
+#define YBY_PWR_PAIR_CLICK_COUNT    2U
 #define YBY_PWR_DIAG_CLICK_COUNT    3U
 
 static yby_shell_config_t s_cfg = {0};
@@ -31,8 +36,9 @@ static yby_state_t s_state = YBY_STATE_AWAKE;
 static bool s_silent_mode = false;
 static bool s_ble_linked = false;
 static int64_t s_last_activity_ms = 0;
-static int64_t s_pwr_click_window_start_ms = 0;
+static int64_t s_pwr_last_click_ms = 0;
 static uint8_t s_pwr_click_count = 0;
+static bool s_pwr_woke_on_first_click = false;
 
 static int64_t now_ms(void)
 {
@@ -233,15 +239,19 @@ static void handle_time_sync(const char *iso)
 static void handle_pwr_key_short(void)
 {
     int64_t now = now_ms();
-    if (s_pwr_click_count == 0 || (now - s_pwr_click_window_start_ms) > YBY_PWR_DIAG_WINDOW_MS) {
-        s_pwr_click_window_start_ms = now;
-        s_pwr_click_count = 1;
-    } else {
-        s_pwr_click_count++;
+    if (s_pwr_click_count == 0) {
+        s_pwr_woke_on_first_click = (s_state == YBY_STATE_BODY || s_state == YBY_STATE_SLEEP);
+        if (s_pwr_woke_on_first_click) {
+            wake_to_active_session();
+            play_haptic_if_allowed(YBY_HAPTIC_CLICK, true);
+        }
     }
+    s_pwr_click_count++;
+    s_pwr_last_click_ms = now;
 
     if (s_pwr_click_count >= YBY_PWR_DIAG_CLICK_COUNT) {
         s_pwr_click_count = 0;
+        s_pwr_woke_on_first_click = false;
         wake_to_active_session();
         char summary[128] = {0};
         yby_diag_run_all(summary, sizeof(summary));
@@ -249,13 +259,28 @@ static void handle_pwr_key_short(void)
         if (s_ble_linked) {
             yby_ble_notify_test_result(summary);
         }
+    }
+}
+
+static void resolve_pending_pwr_clicks(int64_t now)
+{
+    if (s_pwr_click_count == 0 || (now - s_pwr_last_click_ms) < YBY_PWR_MULTI_SETTLE_MS) {
         return;
     }
 
-    if (s_state == YBY_STATE_BODY || s_state == YBY_STATE_SLEEP) {
+    uint8_t clicks = s_pwr_click_count;
+    bool woke_first = s_pwr_woke_on_first_click;
+    s_pwr_click_count = 0;
+    s_pwr_woke_on_first_click = false;
+
+    if (clicks == YBY_PWR_PAIR_CLICK_COUNT) {
         wake_to_active_session();
-        play_haptic_if_allowed(YBY_HAPTIC_CLICK, true);
-    } else {
+        play_haptic_if_allowed(YBY_HAPTIC_DOUBLE_CLICK, true);
+        uint32_t win_ms = s_cfg.ble_pairing_window_ms ? s_cfg.ble_pairing_window_ms : 60000U;
+        if (yby_ble_open_pairing_window(win_ms) != ESP_OK) {
+            yby_ui_show_status_card("BLE indisponivel\nModo OFFLINE ativo");
+        }
+    } else if (clicks == 1U && !woke_first) {
         yby_ui_return_home();
         transition_state(YBY_STATE_BODY);
     }
@@ -352,6 +377,27 @@ static void ble_on_offline_drain_req(void *ctx)
 {
     (void)ctx;
     yby_shell_event_t evt = {.type = YBY_EVT_BLE_OFFLINE_DRAIN};
+    yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void ble_on_pairing_passkey(uint32_t passkey, void *ctx)
+{
+    (void)ctx;
+    yby_shell_event_t evt = {
+        .type = YBY_EVT_BLE_PAIRING_PASSKEY,
+        .id = passkey,
+    };
+    yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void ble_on_pairing_state(bool open, bool bonded, int status, void *ctx)
+{
+    (void)ctx;
+    yby_shell_event_t evt = {
+        .type = YBY_EVT_BLE_PAIRING_STATE,
+        .id = (open ? 1U : 0U) | (bonded ? 2U : 0U),
+        .code = status,
+    };
     yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
 }
 
@@ -479,6 +525,29 @@ static void process_event(const yby_shell_event_t *evt)
             refresh_hud();
             break;
 
+        case YBY_EVT_BLE_PAIRING_PASSKEY: {
+            char msg[96];
+            snprintf(msg, sizeof(msg),
+                     "Pareamento BLE\nLE Secure (60s)\nPIN: %06lu",
+                     (unsigned long)evt->id);
+            wake_to_active_session();
+            yby_ui_show_status_card(msg);
+            break;
+        }
+
+        case YBY_EVT_BLE_PAIRING_STATE: {
+            bool open = ((evt->id & 1U) != 0U);
+            bool bonded = ((evt->id & 2U) != 0U);
+            if (!open && bonded && evt->code == 0) {
+                play_haptic_if_allowed(YBY_HAPTIC_CONFIRM, true);
+                yby_ui_show_status_card("BLE pareado\nBond salvo em NVS");
+            } else if (evt->code != 0) {
+                yby_ui_show_status_card("Falha pareamento\nBLE rejeitado");
+            }
+            refresh_hud();
+            break;
+        }
+
         default:
             break;
     }
@@ -491,12 +560,24 @@ static void shell_task(void *arg)
     s_last_activity_ms = now_ms();
     refresh_hud();
 
+    int64_t last_housekeeping_ms = now_ms();
+
     while (1) {
-        if (xQueueReceive(s_evt_queue, &evt, pdMS_TO_TICKS(1000)) == pdTRUE) {
+        TickType_t wait_ticks = (s_pwr_click_count > 0)
+                                    ? pdMS_TO_TICKS(200)
+                                    : pdMS_TO_TICKS(1000);
+        if (xQueueReceive(s_evt_queue, &evt, wait_ticks) == pdTRUE) {
             process_event(&evt);
-        } else {
-            /* 1-second periodic housekeeping: clock, alarms, BLE timeout, screen/sleep timeout */
-            int64_t now = now_ms();
+        }
+
+        int64_t now = now_ms();
+        resolve_pending_pwr_clicks(now);
+
+        if ((now - last_housekeeping_ms) >= 1000LL) {
+            last_housekeeping_ms = now;
+            /* 1-second periodic housekeeping: clock, alarms, BLE pairing/conn timeout, screen/sleep */
+            yby_ble_check_pairing_timeout();
+
             yby_rtc_time_t rtc = {0};
             if (yby_hal_rtc_get_time(&rtc) == ESP_OK) {
                 char alarm_label[24] = {0};
@@ -572,6 +653,8 @@ esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
         .on_time_sync = ble_on_time_sync,
         .on_test_command = ble_on_test_cmd,
         .on_offline_drain_request = ble_on_offline_drain_req,
+        .on_pairing_passkey = ble_on_pairing_passkey,
+        .on_pairing_state = ble_on_pairing_state,
         .get_telemetry = format_telemetry_json,
         .get_offline_status = format_offline_status_json,
     };

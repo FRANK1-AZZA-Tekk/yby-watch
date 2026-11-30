@@ -34,6 +34,8 @@ typedef enum {
     YBY_EVT_BLE_TIME_SYNC,
     YBY_EVT_BLE_TEST_CMD,
     YBY_EVT_BLE_OFFLINE_DRAIN,
+    YBY_EVT_BLE_PAIRING_PASSKEY,
+    YBY_EVT_BLE_PAIRING_STATE,
 } yby_shell_evt_type_t;
 
 typedef struct {
@@ -50,6 +52,7 @@ typedef struct {
     uint32_t screen_timeout_ms;
     uint32_t sleep_timeout_ms;
     uint32_t ble_conn_timeout_ms;
+    uint32_t ble_pairing_window_ms;
     uint32_t task_priority;
     uint32_t task_stack_bytes;
     bool require_mcp_confirm;

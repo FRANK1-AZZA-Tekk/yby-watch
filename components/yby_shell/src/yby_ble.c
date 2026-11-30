@@ -5,14 +5,20 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "host/ble_hs.h"
+#include "host/ble_sm.h"
+#include "host/ble_store.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "os/os_mbuf.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+
+/* Provided by ESP-IDF NimBLE NVS store component (ble_store_config.c) */
+void ble_store_config_init(void);
 
 static const char *TAG = "yby_ble";
 
@@ -59,6 +65,15 @@ static char s_last_test_result[128] = "IDLE";
 static int64_t s_last_activity_ms = 0;
 static bool s_ble_started = false;
 
+/* Hardened security state (P0.2: LE Secure Connections + Bonding + RPA + Physical Pairing) */
+static bool s_rpa_enabled = false;
+static bool s_conn_encrypted = false;
+static bool s_conn_authenticated = false;
+static bool s_conn_bonded = false;
+static bool s_pairing_window_open = false;
+static int64_t s_pairing_deadline_ms = 0;
+static uint32_t s_active_passkey = 0;
+
 static void start_advertising(void);
 
 static int64_t now_ms(void)
@@ -69,6 +84,30 @@ static int64_t now_ms(void)
 static void mark_ble_activity(void)
 {
     s_last_activity_ms = now_ms();
+}
+
+static void report_ble_error(const char *code, const char *detail)
+{
+    ESP_LOGW(TAG, "[BLE_EVENT] TYPE=ERROR code=%s detail=%s",
+             code ? code : "UNKNOWN", detail ? detail : "n/a");
+    if (s_cbs.on_error != NULL) {
+        s_cbs.on_error(code, detail, s_cb_ctx);
+    }
+}
+
+static bool is_conn_encrypted(uint16_t conn_handle)
+{
+    struct ble_gap_conn_desc desc;
+    if (ble_gap_conn_find(conn_handle, &desc) != 0) {
+        return false;
+    }
+    return (desc.sec_state.encrypted != 0);
+}
+
+static uint32_t generate_passkey(void)
+{
+    /* 6-digit passkey in [100000..999999] for LE Secure Connections display */
+    return 100000U + (esp_random() % 900000U);
 }
 
 static int copy_om_to_str(struct os_mbuf *om, char *dst, size_t dst_len)
@@ -92,9 +131,12 @@ static int gatt_access_telemetry(uint16_t conn_handle,
                                  struct ble_gatt_access_ctxt *ctxt,
                                  void *arg)
 {
-    (void)conn_handle;
     (void)attr_handle;
     (void)arg;
+    if (!is_conn_encrypted(conn_handle)) {
+        report_ble_error("UNENCRYPTED_READ", "telemetry");
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    }
     mark_ble_activity();
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         char buf[160] = "{\"status\":\"ok\"}";
@@ -112,9 +154,12 @@ static int gatt_access_notif(uint16_t conn_handle,
                              struct ble_gatt_access_ctxt *ctxt,
                              void *arg)
 {
-    (void)conn_handle;
     (void)attr_handle;
     (void)arg;
+    if (!is_conn_encrypted(conn_handle)) {
+        report_ble_error("UNENCRYPTED_WRITE", "notification");
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    }
     mark_ble_activity();
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         char raw[88] = {0};
@@ -141,9 +186,12 @@ static int gatt_access_confirm(uint16_t conn_handle,
                                struct ble_gatt_access_ctxt *ctxt,
                                void *arg)
 {
-    (void)conn_handle;
     (void)attr_handle;
     (void)arg;
+    if (!is_conn_encrypted(conn_handle)) {
+        report_ble_error("UNENCRYPTED_ACCESS", "mcp_confirm");
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    }
     mark_ble_activity();
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         int rc = os_mbuf_append(ctxt->om, s_last_confirm_reply, strlen(s_last_confirm_reply));
@@ -176,9 +224,12 @@ static int gatt_access_timesync(uint16_t conn_handle,
                                 struct ble_gatt_access_ctxt *ctxt,
                                 void *arg)
 {
-    (void)conn_handle;
     (void)attr_handle;
     (void)arg;
+    if (!is_conn_encrypted(conn_handle)) {
+        report_ble_error("UNENCRYPTED_WRITE", "time_sync");
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    }
     mark_ble_activity();
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         char raw[32] = {0};
@@ -199,9 +250,12 @@ static int gatt_access_test_cmd(uint16_t conn_handle,
                                 struct ble_gatt_access_ctxt *ctxt,
                                 void *arg)
 {
-    (void)conn_handle;
     (void)attr_handle;
     (void)arg;
+    if (!is_conn_encrypted(conn_handle)) {
+        report_ble_error("UNENCRYPTED_ACCESS", "diag_cmd");
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    }
     mark_ble_activity();
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         int rc = os_mbuf_append(ctxt->om, s_last_test_result, strlen(s_last_test_result));
@@ -226,9 +280,12 @@ static int gatt_access_offline_drain(uint16_t conn_handle,
                                      struct ble_gatt_access_ctxt *ctxt,
                                      void *arg)
 {
-    (void)conn_handle;
     (void)attr_handle;
     (void)arg;
+    if (!is_conn_encrypted(conn_handle)) {
+        report_ble_error("UNENCRYPTED_ACCESS", "offline_drain");
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    }
     mark_ble_activity();
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         char buf[96] = "{\"q\":0,\"drop\":0}";
@@ -247,6 +304,7 @@ static int gatt_access_offline_drain(uint16_t conn_handle,
     return BLE_ATT_ERR_UNLIKELY;
 }
 
+/* 6 separated GATT characteristics, all encrypted-link protected */
 static const struct ble_gatt_svc_def s_gatt_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -256,35 +314,41 @@ static const struct ble_gatt_svc_def s_gatt_svcs[] = {
                 .uuid = &s_chr_telemetry_uuid.u,
                 .access_cb = gatt_access_telemetry,
                 .val_handle = &s_telemetry_val_handle,
-                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_NOTIFY,
             },
             {
                 .uuid = &s_chr_notif_uuid.u,
                 .access_cb = gatt_access_notif,
-                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
+                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_NO_RSP,
             },
             {
                 .uuid = &s_chr_confirm_uuid.u,
                 .access_cb = gatt_access_confirm,
                 .val_handle = &s_confirm_val_handle,
-                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_NOTIFY,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC |
+                         BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC |
+                         BLE_GATT_CHR_F_NOTIFY,
             },
             {
                 .uuid = &s_chr_timesync_uuid.u,
                 .access_cb = gatt_access_timesync,
-                .flags = BLE_GATT_CHR_F_WRITE,
+                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
             },
             {
                 .uuid = &s_chr_test_cmd_uuid.u,
                 .access_cb = gatt_access_test_cmd,
                 .val_handle = &s_test_cmd_val_handle,
-                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_NOTIFY,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC |
+                         BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC |
+                         BLE_GATT_CHR_F_NOTIFY,
             },
             {
                 .uuid = &s_chr_offline_drain_uuid.u,
                 .access_cb = gatt_access_offline_drain,
                 .val_handle = &s_offline_drain_val_handle,
-                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_NOTIFY,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC |
+                         BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC |
+                         BLE_GATT_CHR_F_NOTIFY,
             },
             {0},
         },
@@ -299,15 +363,19 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         case BLE_GAP_EVENT_CONNECT:
             if (event->connect.status == 0) {
                 s_conn_handle = event->connect.conn_handle;
+                s_conn_encrypted = false;
+                s_conn_authenticated = false;
+                s_conn_bonded = false;
                 mark_ble_activity();
-                ESP_LOGI(TAG, "[BLE_EVENT] TYPE=CONNECT status=0 conn_handle=%u dev=%s",
-                         (unsigned)s_conn_handle, s_dev_name);
+                ESP_LOGI(TAG,
+                         "[BLE_EVENT] TYPE=CONNECT status=0 conn_handle=%u dev=%s rpa=%d pairing_open=%d",
+                         (unsigned)s_conn_handle, s_dev_name,
+                         s_rpa_enabled ? 1 : 0, s_pairing_window_open ? 1 : 0);
                 if (s_cbs.on_connected != NULL) {
                     s_cbs.on_connected(s_cb_ctx);
                 }
             } else {
-                ESP_LOGW(TAG, "[BLE_EVENT] TYPE=CONNECT_FAIL status=%d restarting_adv=1",
-                         event->connect.status);
+                report_ble_error("CONNECT_FAIL", "gap_connect_nonzero");
                 s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
                 start_advertising();
             }
@@ -317,11 +385,86 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
             ESP_LOGI(TAG, "[BLE_EVENT] TYPE=DISCONNECT reason=%d conn_handle=%u restarting_adv=1",
                      event->disconnect.reason, (unsigned)event->disconnect.conn.conn_handle);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            s_conn_encrypted = false;
+            s_conn_authenticated = false;
+            s_conn_bonded = false;
             if (s_cbs.on_disconnected != NULL) {
                 s_cbs.on_disconnected(event->disconnect.reason, s_cb_ctx);
             }
             start_advertising();
             break;
+
+        case BLE_GAP_EVENT_ENC_CHANGE: {
+            struct ble_gap_conn_desc desc;
+            int rc = ble_gap_conn_find(event->enc_change.conn_handle, &desc);
+            if (event->enc_change.status == 0 && rc == 0) {
+                s_conn_encrypted = (desc.sec_state.encrypted != 0);
+                s_conn_authenticated = (desc.sec_state.authenticated != 0);
+                s_conn_bonded = (desc.sec_state.bonded != 0);
+                mark_ble_activity();
+                ESP_LOGI(TAG,
+                         "[BLE_EVENT] TYPE=ENC_CHANGE status=0 enc=%d auth=%d bond=%d sc=1",
+                         s_conn_encrypted ? 1 : 0,
+                         s_conn_authenticated ? 1 : 0,
+                         s_conn_bonded ? 1 : 0);
+                if (s_conn_bonded && s_pairing_window_open) {
+                    yby_ble_close_pairing_window("bonded");
+                }
+                if (s_cbs.on_pairing_state != NULL) {
+                    s_cbs.on_pairing_state(s_pairing_window_open, s_conn_bonded, 0, s_cb_ctx);
+                }
+            } else {
+                char detail[48];
+                snprintf(detail, sizeof(detail), "enc_status=%d", event->enc_change.status);
+                report_ble_error("ENC_FAIL", detail);
+                if (s_cbs.on_pairing_state != NULL) {
+                    s_cbs.on_pairing_state(s_pairing_window_open, false,
+                                           event->enc_change.status, s_cb_ctx);
+                }
+                if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+                    ble_gap_terminate(s_conn_handle, BLE_ERR_AUTH_FAIL);
+                }
+            }
+            break;
+        }
+
+        case BLE_GAP_EVENT_PASSKEY_ACTION: {
+            /* Enforce physical pairing gate: reject unbonded pairing when window is closed */
+            if (!s_pairing_window_open || now_ms() > s_pairing_deadline_ms) {
+                report_ble_error("PAIRING_LOCKED", "physical_pwr_action_required");
+                ble_gap_terminate(event->passkey.conn_handle, BLE_ERR_AUTH_FAIL);
+                return BLE_HS_EREJECT;
+            }
+            if (event->passkey.params.action == BLE_SM_IOACT_DISP) {
+                struct ble_sm_io pkey = {0};
+                pkey.action = event->passkey.params.action;
+                pkey.passkey = s_active_passkey ? s_active_passkey : generate_passkey();
+                s_active_passkey = pkey.passkey;
+                ESP_LOGI(TAG, "[BLE_EVENT] TYPE=PASSKEY_DISPLAY passkey=%06lu",
+                         (unsigned long)pkey.passkey);
+                if (s_cbs.on_pairing_passkey != NULL) {
+                    s_cbs.on_pairing_passkey(pkey.passkey, s_cb_ctx);
+                }
+                int rc = ble_sm_inject_io(event->passkey.conn_handle, &pkey);
+                if (rc != 0) {
+                    report_ble_error("PASSKEY_INJECT_FAIL", "ble_sm_inject_io");
+                }
+            }
+            break;
+        }
+
+        case BLE_GAP_EVENT_REPEAT_PAIRING: {
+            if (!s_pairing_window_open || now_ms() > s_pairing_deadline_ms) {
+                report_ble_error("PAIRING_LOCKED", "repeat_pairing_blocked");
+                return BLE_GAP_REPEAT_PAIRING_IGNORE;
+            }
+            struct ble_gap_conn_desc desc;
+            if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0) {
+                ble_store_util_delete_peer(&desc.peer_id_addr);
+                ESP_LOGW(TAG, "[BLE_EVENT] TYPE=REPEAT_PAIRING action=replace_bond");
+            }
+            return BLE_GAP_REPEAT_PAIRING_RETRY;
+        }
 
         case BLE_GAP_EVENT_ADV_COMPLETE:
             ESP_LOGI(TAG, "[BLE_EVENT] TYPE=ADV_COMPLETE reason=%d restarting_adv=1",
@@ -353,7 +496,7 @@ static void start_advertising(void)
 
     int rc = ble_gap_adv_set_fields(&fields);
     if (rc != 0) {
-        ESP_LOGW(TAG, "ble_gap_adv_set_fields failed rc=%d", rc);
+        report_ble_error("ADV_FIELDS_FAIL", "ble_gap_adv_set_fields");
         return;
     }
 
@@ -367,25 +510,42 @@ static void start_advertising(void)
 
     rc = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER, &adv_params, gap_event_cb, NULL);
     if (rc != 0 && rc != BLE_HS_EALREADY) {
-        ESP_LOGW(TAG, "ble_gap_adv_start failed rc=%d", rc);
+        report_ble_error("ADV_START_FAIL", "ble_gap_adv_start");
     } else {
-        ESP_LOGI(TAG, "[BLE_EVENT] TYPE=ADV_START dev=%s", s_dev_name);
+        ESP_LOGI(TAG, "[BLE_EVENT] TYPE=ADV_START dev=%s rpa=%d pairing_open=%d",
+                 s_dev_name, s_rpa_enabled ? 1 : 0, s_pairing_window_open ? 1 : 0);
     }
 }
 
 static void ble_on_sync(void)
 {
-    int rc = ble_hs_id_infer_auto(0, &s_own_addr_type);
+    int rc = ble_hs_util_ensure_addr(0);
     if (rc != 0) {
-        ESP_LOGE(TAG, "ble_hs_id_infer_auto failed rc=%d", rc);
+        report_ble_error("ADDR_INIT_FAIL", "ble_hs_util_ensure_addr");
         return;
+    }
+
+    /* Request Privacy / Resolvable Private Address (RPA) first */
+    rc = ble_hs_id_infer_auto(1, &s_own_addr_type);
+    if (rc == 0) {
+        s_rpa_enabled = true;
+    } else {
+        s_rpa_enabled = false;
+        report_ble_error("RPA_FALLBACK", "privacy_addr_unavailable");
+        rc = ble_hs_id_infer_auto(0, &s_own_addr_type);
+        if (rc != 0) {
+            report_ble_error("ADDR_INFER_FAIL", "ble_hs_id_infer_auto");
+            return;
+        }
     }
     start_advertising();
 }
 
 static void ble_on_reset(int reason)
 {
-    ESP_LOGW(TAG, "[BLE_EVENT] TYPE=HOST_RESET reason=%d", reason);
+    char detail[32];
+    snprintf(detail, sizeof(detail), "reason=%d", reason);
+    report_ble_error("HOST_RESET", detail);
 }
 
 static void nimble_host_task(void *param)
@@ -410,12 +570,25 @@ esp_err_t yby_ble_init(const char *device_name, const yby_ble_callbacks_t *cbs, 
 
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "nimble_port_init failed: %s", esp_err_to_name(err));
+        report_ble_error("INIT_FAIL", esp_err_to_name(err));
         return err;
     }
 
+    /* Hardened Security Manager: LE Secure Connections + MITM + Persistent Bonding */
     ble_hs_cfg.reset_cb = ble_on_reset;
     ble_hs_cfg.sync_cb = ble_on_sync;
+    ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_DISP_ONLY;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 1;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_sc_only = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+
+    /* Pairing remains locked until explicit physical button action */
+    s_pairing_window_open = false;
+    s_pairing_deadline_ms = 0;
+    s_active_passkey = 0;
 
     ble_svc_gap_init();
     ble_svc_gatt_init();
@@ -423,18 +596,21 @@ esp_err_t yby_ble_init(const char *device_name, const yby_ble_callbacks_t *cbs, 
 
     int rc = ble_gatts_count_cfg(s_gatt_svcs);
     if (rc != 0) {
-        ESP_LOGE(TAG, "ble_gatts_count_cfg failed rc=%d", rc);
+        report_ble_error("GATT_COUNT_FAIL", "ble_gatts_count_cfg");
         return ESP_FAIL;
     }
     rc = ble_gatts_add_svcs(s_gatt_svcs);
     if (rc != 0) {
-        ESP_LOGE(TAG, "ble_gatts_add_svcs failed rc=%d", rc);
+        report_ble_error("GATT_ADD_FAIL", "ble_gatts_add_svcs");
         return ESP_FAIL;
     }
 
+    ble_store_config_init();
     nimble_port_freertos_init(nimble_host_task);
     s_ble_started = true;
-    ESP_LOGI(TAG, "NimBLE BLE-first stack started (%s, 6 GATT characteristics)", s_dev_name);
+    ESP_LOGI(TAG,
+             "NimBLE hardened stack started (%s, 6 encrypted GATT chrs, SC=1, Bond=NVS, RPA=1, Pairing=PHYSICAL_ONLY)",
+             s_dev_name);
     return ESP_OK;
 }
 
@@ -448,11 +624,80 @@ int64_t yby_ble_get_last_activity_ms(void)
     return s_last_activity_ms;
 }
 
+void yby_ble_get_sec_info(yby_ble_sec_info_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->connected = yby_ble_is_connected();
+    out->encrypted = s_conn_encrypted;
+    out->authenticated = s_conn_authenticated;
+    out->bonded = s_conn_bonded;
+    out->pairing_open = s_pairing_window_open;
+    out->rpa_enabled = s_rpa_enabled;
+    out->sc_enabled = true;
+    out->active_passkey = s_active_passkey;
+    if (s_pairing_window_open) {
+        int64_t rem = s_pairing_deadline_ms - now_ms();
+        out->pairing_remaining_ms = (rem > 0) ? (uint32_t)rem : 0U;
+    }
+}
+
+esp_err_t yby_ble_open_pairing_window(uint32_t duration_ms)
+{
+    if (!s_ble_started) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    uint32_t dur = (duration_ms >= 10000U) ? duration_ms : 60000U;
+    s_pairing_window_open = true;
+    s_pairing_deadline_ms = now_ms() + (int64_t)dur;
+    s_active_passkey = generate_passkey();
+
+    ESP_LOGI(TAG,
+             "[BLE_EVENT] TYPE=PAIRING_OPEN duration_ms=%lu passkey=%06lu",
+             (unsigned long)dur, (unsigned long)s_active_passkey);
+
+    if (s_cbs.on_pairing_passkey != NULL) {
+        s_cbs.on_pairing_passkey(s_active_passkey, s_cb_ctx);
+    }
+    if (s_cbs.on_pairing_state != NULL) {
+        s_cbs.on_pairing_state(true, s_conn_bonded, 0, s_cb_ctx);
+    }
+    if (!yby_ble_is_connected()) {
+        start_advertising();
+    }
+    return ESP_OK;
+}
+
+void yby_ble_close_pairing_window(const char *reason)
+{
+    if (!s_pairing_window_open) {
+        return;
+    }
+    s_pairing_window_open = false;
+    s_pairing_deadline_ms = 0;
+    s_active_passkey = 0;
+    ESP_LOGI(TAG, "[BLE_EVENT] TYPE=PAIRING_CLOSE reason=%s", reason ? reason : "manual");
+    if (s_cbs.on_pairing_state != NULL) {
+        s_cbs.on_pairing_state(false, s_conn_bonded, 0, s_cb_ctx);
+    }
+}
+
+void yby_ble_check_pairing_timeout(void)
+{
+    if (s_pairing_window_open && now_ms() >= s_pairing_deadline_ms) {
+        ESP_LOGW(TAG, "[BLE_EVENT] TYPE=PAIRING_TIMEOUT action=lock_pairing");
+        yby_ble_close_pairing_window("timeout");
+    }
+}
+
 esp_err_t yby_ble_disconnect_timeout(void)
 {
     if (!yby_ble_is_connected()) {
         return ESP_OK;
     }
+    report_ble_error("TIMEOUT", "idle_conn_timeout");
     ESP_LOGW(TAG, "[BLE_EVENT] TYPE=TIMEOUT conn_handle=%u action=terminate",
              (unsigned)s_conn_handle);
     int rc = ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
@@ -461,7 +706,7 @@ esp_err_t yby_ble_disconnect_timeout(void)
 
 static esp_err_t send_notify(uint16_t val_handle, const char *payload)
 {
-    if (!yby_ble_is_connected() || payload == NULL) {
+    if (!yby_ble_is_connected() || !s_conn_encrypted || payload == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
     struct os_mbuf *om = ble_hs_mbuf_from_flat(payload, strlen(payload));

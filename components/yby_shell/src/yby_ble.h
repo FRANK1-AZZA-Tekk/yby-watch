@@ -13,6 +13,18 @@ extern "C" {
 #endif
 
 typedef struct {
+    bool connected;
+    bool encrypted;
+    bool authenticated;
+    bool bonded;
+    bool pairing_open;
+    bool rpa_enabled;
+    bool sc_enabled;
+    uint32_t pairing_remaining_ms;
+    uint32_t active_passkey;
+} yby_ble_sec_info_t;
+
+typedef struct {
     void (*on_connected)(void *ctx);
     void (*on_disconnected)(int reason, void *ctx);
     void (*on_notification)(const char *title, const char *body, void *ctx);
@@ -20,6 +32,9 @@ typedef struct {
     void (*on_time_sync)(const char *iso_datetime, void *ctx);
     void (*on_test_command)(const char *cmd, void *ctx);
     void (*on_offline_drain_request)(void *ctx);
+    void (*on_pairing_passkey)(uint32_t passkey, void *ctx);
+    void (*on_pairing_state)(bool open, bool bonded, int status, void *ctx);
+    void (*on_error)(const char *code, const char *detail, void *ctx);
     void (*get_telemetry)(char *out_buf, size_t max_len, void *ctx);
     void (*get_offline_status)(char *out_buf, size_t max_len, void *ctx);
 } yby_ble_callbacks_t;
@@ -27,6 +42,13 @@ typedef struct {
 esp_err_t yby_ble_init(const char *device_name, const yby_ble_callbacks_t *cbs, void *ctx);
 bool yby_ble_is_connected(void);
 int64_t yby_ble_get_last_activity_ms(void);
+void yby_ble_get_sec_info(yby_ble_sec_info_t *out);
+
+/* Physical-action gated pairing window with automatic timeout */
+esp_err_t yby_ble_open_pairing_window(uint32_t duration_ms);
+void yby_ble_close_pairing_window(const char *reason);
+void yby_ble_check_pairing_timeout(void);
+
 esp_err_t yby_ble_disconnect_timeout(void);
 esp_err_t yby_ble_notify_telemetry(const char *payload);
 esp_err_t yby_ble_notify_confirm_reply(uint32_t req_id, bool approved);
