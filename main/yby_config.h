@@ -40,10 +40,18 @@
 #define YBY_POWER_POLL_MS            5000U
 #define YBY_DEFAULT_BRIGHTNESS_PCT   65U
 
-/* Gesture debounce & thresholds */
+/* Gesture debounce & tunable BMA423 thresholds (calibrate in docs/gesture-calibration.md) */
+#define YBY_SENSE_SAMPLE_PERIOD_MS   50U     /* 20 Hz polling */
 #define YBY_GESTURE_DEBOUNCE_MS      700U
-#define YBY_INACTIVITY_THRESHOLD_MS  120000U
-#define YBY_SLEEP_DETECTION_MS       900000U
+#define YBY_SENSE_MOTION_DELTA_MG    120     /* Sum |dx|+|dy|+|dz| to count as movement */
+#define YBY_SENSE_RAISE_Z_MIN_MG     550     /* Minimum Z axis (mg) when facing viewer */
+#define YBY_SENSE_RAISE_DELTA_Z_MG   350     /* Minimum delta-Z step for wrist raise */
+#define YBY_SENSE_TWIST_DELTA_X_MG   700     /* Minimum |dx| step for wrist twist */
+#define YBY_SENSE_TAP_PEAK_MG        1650    /* Minimum |dz| impulse for tap */
+#define YBY_SENSE_DOUBLE_TAP_MIN_MS  80U     /* Min gap between 1st and 2nd tap */
+#define YBY_SENSE_DOUBLE_TAP_MAX_MS  450U    /* Max gap between 1st and 2nd tap */
+#define YBY_INACTIVITY_THRESHOLD_MS  120000U /* 2 min without motion -> INACTIVITY */
+#define YBY_SLEEP_DETECTION_MS       900000U /* 15 min without motion -> SLEEP_DETECTED */
 
 /* Safe AXP2101 charging current ceiling (LilyGO warning: < 130 mA) */
 #define YBY_PMU_CHARGE_CURRENT_MA    125U

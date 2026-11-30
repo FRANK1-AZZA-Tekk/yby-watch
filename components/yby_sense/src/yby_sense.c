@@ -11,13 +11,15 @@
 
 static const char *TAG = "yby_sense";
 
-/* Tunable accelerometer thresholds (mg) — calibrate on wrist in P1 */
-#define YBY_MOTION_DELTA_MG         120
-#define YBY_RAISE_Z_MIN_MG          550
-#define YBY_RAISE_DELTA_Z_MG        350
-#define YBY_TWIST_DELTA_X_MG        700
-#define YBY_TAP_PEAK_MG             1650
-#define YBY_DOUBLE_TAP_WINDOW_MS    450
+/* Fallback defaults used only when a threshold field is left 0 by caller */
+#define YBY_SENSE_DEFAULT_SAMPLE_MS       50U
+#define YBY_SENSE_DEFAULT_MOTION_DELTA    120
+#define YBY_SENSE_DEFAULT_RAISE_Z_MIN     550
+#define YBY_SENSE_DEFAULT_RAISE_DELTA_Z   350
+#define YBY_SENSE_DEFAULT_TWIST_DELTA_X   700
+#define YBY_SENSE_DEFAULT_TAP_PEAK        1650
+#define YBY_SENSE_DEFAULT_DTAP_MIN_MS     80U
+#define YBY_SENSE_DEFAULT_DTAP_MAX_MS     450U
 
 static yby_sense_config_t s_cfg = {0};
 static SemaphoreHandle_t s_lock = NULL;
@@ -26,6 +28,18 @@ static yby_sense_cb_t s_cb = NULL;
 static void *s_cb_ctx = NULL;
 static bool s_initialized = false;
 static int64_t s_last_motion_ms = 0;
+
+static void apply_threshold_defaults(yby_sense_thresholds_t *th)
+{
+    if (th->sample_period_ms == 0)  th->sample_period_ms = YBY_SENSE_DEFAULT_SAMPLE_MS;
+    if (th->motion_delta_mg <= 0)   th->motion_delta_mg = YBY_SENSE_DEFAULT_MOTION_DELTA;
+    if (th->raise_z_min_mg == 0)    th->raise_z_min_mg = YBY_SENSE_DEFAULT_RAISE_Z_MIN;
+    if (th->raise_delta_z_mg <= 0)  th->raise_delta_z_mg = YBY_SENSE_DEFAULT_RAISE_DELTA_Z;
+    if (th->twist_delta_x_mg <= 0)  th->twist_delta_x_mg = YBY_SENSE_DEFAULT_TWIST_DELTA_X;
+    if (th->tap_peak_mg <= 0)       th->tap_peak_mg = YBY_SENSE_DEFAULT_TAP_PEAK;
+    if (th->double_tap_min_ms == 0) th->double_tap_min_ms = YBY_SENSE_DEFAULT_DTAP_MIN_MS;
+    if (th->double_tap_max_ms == 0) th->double_tap_max_ms = YBY_SENSE_DEFAULT_DTAP_MAX_MS;
+}
 
 static int64_t now_ms(void)
 {
@@ -63,6 +77,7 @@ static void sense_task(void *arg)
             cfg = s_cfg;
             xSemaphoreGive(s_lock);
         }
+        const yby_sense_thresholds_t *th = &cfg.thresholds;
 
         yby_imu_sample_t cur = {0};
         int64_t ts = now_ms();
@@ -74,7 +89,7 @@ static void sense_task(void *arg)
                 int dz = abs((int)cur.z_mg - (int)prev.z_mg);
                 int delta = dx + dy + dz;
 
-                if (delta >= YBY_MOTION_DELTA_MG) {
+                if (delta >= th->motion_delta_mg) {
                     s_last_motion_ms = ts;
                     inactivity_emitted = false;
                     sleep_emitted = false;
@@ -83,30 +98,34 @@ static void sense_task(void *arg)
                 bool debounce_ok = ((ts - last_emit_ms) >= (int64_t)cfg.debounce_ms);
 
                 /* 1. Double tap detection */
-                if (cfg.enable_double_tap && dz >= YBY_TAP_PEAK_MG) {
-                    if (first_tap_ms > 0 && (ts - first_tap_ms) >= 80 &&
-                        (ts - first_tap_ms) <= YBY_DOUBLE_TAP_WINDOW_MS && debounce_ok) {
+                if (cfg.enable_double_tap && dz >= th->tap_peak_mg) {
+                    int64_t tap_gap = ts - first_tap_ms;
+                    if (first_tap_ms > 0 &&
+                        tap_gap >= (int64_t)th->double_tap_min_ms &&
+                        tap_gap <= (int64_t)th->double_tap_max_ms &&
+                        debounce_ok) {
                         first_tap_ms = 0;
                         last_emit_ms = ts;
                         emit_gesture(YBY_GESTURE_DOUBLE_TAP, ts);
                     } else {
                         first_tap_ms = ts;
                     }
-                } else if (first_tap_ms > 0 && (ts - first_tap_ms) > YBY_DOUBLE_TAP_WINDOW_MS) {
+                } else if (first_tap_ms > 0 &&
+                           (ts - first_tap_ms) > (int64_t)th->double_tap_max_ms) {
                     first_tap_ms = 0;
                 }
 
                 /* 2. Raise-to-wake (wrist rotated towards viewer: Z increases toward +1g) */
                 if (cfg.enable_raise_to_wake && debounce_ok &&
-                    cur.z_mg >= YBY_RAISE_Z_MIN_MG &&
-                    (cur.z_mg - prev.z_mg) >= YBY_RAISE_DELTA_Z_MG) {
+                    cur.z_mg >= th->raise_z_min_mg &&
+                    (cur.z_mg - prev.z_mg) >= th->raise_delta_z_mg) {
                     last_emit_ms = ts;
                     emit_gesture(YBY_GESTURE_RAISE_WRIST, ts);
                 }
 
                 /* 3. Wrist twist (sharp lateral rotation along X) */
                 if (cfg.enable_wrist_twist && debounce_ok &&
-                    dx >= YBY_TWIST_DELTA_X_MG && dz < YBY_TAP_PEAK_MG) {
+                    dx >= th->twist_delta_x_mg && dz < th->tap_peak_mg) {
                     last_emit_ms = ts;
                     emit_gesture(YBY_GESTURE_WRIST_TWIST, ts);
                 }
@@ -126,8 +145,8 @@ static void sense_task(void *arg)
             emit_gesture(YBY_GESTURE_SLEEP_DETECTED, ts);
         }
 
-        /* Yield regularly (20 Hz sampling) — never starve Task WDT */
-        vTaskDelay(pdMS_TO_TICKS(50));
+        /* Yield regularly — never starve Task WDT */
+        vTaskDelay(pdMS_TO_TICKS(th->sample_period_ms));
     }
 }
 
@@ -144,13 +163,18 @@ esp_err_t yby_sense_init(const yby_sense_config_t *cfg)
         return ESP_ERR_NO_MEM;
     }
     s_cfg = *cfg;
+    apply_threshold_defaults(&s_cfg.thresholds);
     s_last_motion_ms = now_ms();
     s_initialized = true;
-    ESP_LOGI(TAG, "Sense ready (debounce=%lums raise=%d twist=%d dtap=%d)",
+    ESP_LOGI(TAG,
+             "Sense ready (period=%lums debounce=%lums motion=%dmg raise_z=%d/%dmg twist=%dmg tap=%dmg)",
+             (unsigned long)s_cfg.thresholds.sample_period_ms,
              (unsigned long)s_cfg.debounce_ms,
-             s_cfg.enable_raise_to_wake,
-             s_cfg.enable_wrist_twist,
-             s_cfg.enable_double_tap);
+             (int)s_cfg.thresholds.motion_delta_mg,
+             (int)s_cfg.thresholds.raise_z_min_mg,
+             (int)s_cfg.thresholds.raise_delta_z_mg,
+             (int)s_cfg.thresholds.twist_delta_x_mg,
+             (int)s_cfg.thresholds.tap_peak_mg);
     return ESP_OK;
 }
 
@@ -186,6 +210,7 @@ esp_err_t yby_sense_update_config(const yby_sense_config_t *cfg)
         return ESP_ERR_TIMEOUT;
     }
     s_cfg = *cfg;
+    apply_threshold_defaults(&s_cfg.thresholds);
     xSemaphoreGive(s_lock);
     return ESP_OK;
 }

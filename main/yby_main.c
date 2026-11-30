@@ -62,6 +62,16 @@ void app_main(void)
         .enable_raise_to_wake = true,
         .enable_wrist_twist = true,
         .enable_double_tap = true,
+        .thresholds = {
+            .sample_period_ms = YBY_SENSE_SAMPLE_PERIOD_MS,
+            .motion_delta_mg = YBY_SENSE_MOTION_DELTA_MG,
+            .raise_z_min_mg = YBY_SENSE_RAISE_Z_MIN_MG,
+            .raise_delta_z_mg = YBY_SENSE_RAISE_DELTA_Z_MG,
+            .twist_delta_x_mg = YBY_SENSE_TWIST_DELTA_X_MG,
+            .tap_peak_mg = YBY_SENSE_TAP_PEAK_MG,
+            .double_tap_min_ms = YBY_SENSE_DOUBLE_TAP_MIN_MS,
+            .double_tap_max_ms = YBY_SENSE_DOUBLE_TAP_MAX_MS,
+        },
     };
     err = yby_sense_init(&sense_cfg);
     if (err != ESP_OK) {

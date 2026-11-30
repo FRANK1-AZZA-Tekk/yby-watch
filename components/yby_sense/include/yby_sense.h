@@ -20,6 +20,17 @@ typedef enum {
 } yby_gesture_t;
 
 typedef struct {
+    uint32_t sample_period_ms;
+    int16_t motion_delta_mg;
+    int16_t raise_z_min_mg;
+    int16_t raise_delta_z_mg;
+    int16_t twist_delta_x_mg;
+    int16_t tap_peak_mg;
+    uint32_t double_tap_min_ms;
+    uint32_t double_tap_max_ms;
+} yby_sense_thresholds_t;
+
+typedef struct {
     uint32_t debounce_ms;
     uint32_t inactivity_ms;
     uint32_t sleep_detect_ms;
@@ -28,6 +39,7 @@ typedef struct {
     bool enable_raise_to_wake;
     bool enable_wrist_twist;
     bool enable_double_tap;
+    yby_sense_thresholds_t thresholds;
 } yby_sense_config_t;
 
 typedef void (*yby_sense_cb_t)(yby_gesture_t gesture, int64_t timestamp_ms, void *ctx);
