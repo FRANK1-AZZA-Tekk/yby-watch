@@ -6,6 +6,7 @@
 #include "unity.h"
 #include "yby_hal.h"
 #include "yby_offline.h"
+#include "yby_sense.h"
 #include "yby_shell.h"
 
 TEST_CASE("hal enforces LoRa and GNSS disabled by policy", "[yby_hal][policy]")
@@ -51,4 +52,29 @@ TEST_CASE("shell state strings match specification", "[yby_shell]")
     TEST_ASSERT_EQUAL_STRING("LINKED", yby_shell_state_str(YBY_STATE_LINKED));
     TEST_ASSERT_EQUAL_STRING("OFFLINE", yby_shell_state_str(YBY_STATE_OFFLINE));
     TEST_ASSERT_EQUAL_STRING("SLEEP", yby_shell_state_str(YBY_STATE_SLEEP));
+}
+
+TEST_CASE("sense config accepts custom gesture thresholds", "[yby_sense]")
+{
+    yby_sense_config_t cfg = {
+        .debounce_ms = 700,
+        .inactivity_ms = 120000,
+        .sleep_detect_ms = 900000,
+        .enable_raise_to_wake = true,
+        .enable_wrist_twist = true,
+        .enable_double_tap = true,
+        .thresholds = {
+            .sample_period_ms = 50,
+            .motion_delta_mg = 120,
+            .raise_z_min_mg = 550,
+            .raise_delta_z_mg = 350,
+            .twist_delta_x_mg = 700,
+            .tap_peak_mg = 1650,
+            .double_tap_min_ms = 80,
+            .double_tap_max_ms = 450,
+        },
+    };
+    TEST_ASSERT_EQUAL(ESP_OK, yby_sense_init(&cfg));
+    TEST_ASSERT_EQUAL_STRING("RAISE_WRIST", yby_sense_gesture_str(YBY_GESTURE_RAISE_WRIST));
+    TEST_ASSERT_EQUAL_STRING("DOUBLE_TAP", yby_sense_gesture_str(YBY_GESTURE_DOUBLE_TAP));
 }
