@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 #include "driver/gpio.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 
 static const char *TAG = "yby_hal_pmu";
@@ -55,9 +56,32 @@ static const char *TAG = "yby_hal_pmu";
 #define AXP_ITERM_25MA              0x01
 #define AXP_CV_4V2                  0x03 /* Conservative default; verify 4.2V vs 4.35V cell label */
 
+/* AXP2101 IRQ bitmasks (datasheet registers 0x41/0x49 and 0x42/0x4A) */
+#define AXP_IRQ1_VBUS_INSERT        (1U << 7)
+#define AXP_IRQ1_VBUS_REMOVE        (1U << 6)
+#define AXP_IRQ1_PKEY_SHORT         (1U << 3)
+#define AXP_IRQ1_PKEY_LONG          (1U << 2)
+#define AXP_IRQ1_DEFAULT_MASK       (AXP_IRQ1_VBUS_INSERT | AXP_IRQ1_VBUS_REMOVE | \
+                                     AXP_IRQ1_PKEY_SHORT | AXP_IRQ1_PKEY_LONG)
+#define AXP_IRQ2_CHG_DONE           (1U << 4)
+#define AXP_IRQ2_CHG_START          (1U << 3)
+#define AXP_IRQ2_DEFAULT_MASK       (AXP_IRQ2_CHG_DONE | AXP_IRQ2_CHG_START)
+
 static i2c_master_dev_handle_t s_pmu_dev = NULL;
 static bool s_pmu_online = false;
 static uint8_t s_chip_id = 0;
+static yby_hal_pmu_irq_isr_cb_t s_pmu_isr_cb = NULL;
+static void *s_pmu_isr_ctx = NULL;
+static bool s_pmu_isr_installed = false;
+
+static void IRAM_ATTR pmu_int_gpio_isr(void *arg)
+{
+    (void)arg;
+    yby_hal_pmu_irq_isr_cb_t cb = s_pmu_isr_cb;
+    if (cb != NULL) {
+        cb(s_pmu_isr_ctx);
+    }
+}
 
 static esp_err_t read_u14_mv(uint8_t reg_h, uint16_t *out_mv)
 {
@@ -114,8 +138,8 @@ esp_err_t yby_hal_pmu_init(void)
                           (uint8_t)(AXP_LDO0_ALDO2_BIT | AXP_LDO0_ALDO3_BIT | AXP_LDO0_BLDO2_BIT));
     yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_LDO_ONOFF1, 0x00);
 
-    /* Enable battery/VBUS/SYS ADC, fuel gauge, and RTC backup charging */
-    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_ADC_EN0, 0x1F);
+    /* Enable only actively used ADCs (VBAT=bit0, VBUS=bit2, VSYS=bit3; TS/DieTemp OFF) */
+    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_ADC_EN0, 0x0D);
     yby_hal_i2c_update_bits(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_CHG_GAUGE_EN, 0x0E, 0x0E);
 
     /* Safe battery charging current <= 125 mA per LilyGO hardware warning */
@@ -125,10 +149,7 @@ esp_err_t yby_hal_pmu_init(void)
     yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_CV_CHG_VOL, AXP_CV_4V2);
 
     /* Configure PWR button IRQs and clear pending flags */
-    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_IRQ_EN0, 0x00);
-    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_IRQ_EN1, 0xCC); /* VBUS + PKEY short/long */
-    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_IRQ_EN2, 0x18); /* CHG start/done */
-    yby_hal_pmu_clear_irqs();
+    yby_hal_pmu_restore_irqs();
 
     gpio_config_t int_cfg = {
         .pin_bit_mask = (1ULL << YBY_PIN_PMU_INT),
@@ -270,6 +291,45 @@ esp_err_t yby_hal_pmu_read_status(yby_pmu_status_t *out_status)
     return ESP_OK;
 }
 
+esp_err_t yby_hal_pmu_read_and_clear_irqs(yby_pmu_irq_flags_t *out_flags)
+{
+    if (out_flags == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out_flags = (yby_pmu_irq_flags_t){0};
+    if (s_pmu_dev == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    uint8_t stat[3] = {0};
+    esp_err_t err = yby_hal_i2c_read_regs(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_IRQ_STAT0, stat, sizeof(stat));
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    /* Write-1-to-clear only the latched bits we observed so new IRQs arriving mid-read are preserved */
+    if (stat[0] != 0U) {
+        yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_IRQ_STAT0, stat[0]);
+    }
+    if (stat[1] != 0U) {
+        yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_IRQ_STAT1, stat[1]);
+    }
+    if (stat[2] != 0U) {
+        yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_IRQ_STAT2, stat[2]);
+    }
+
+    out_flags->raw_stat0 = stat[0];
+    out_flags->raw_stat1 = stat[1];
+    out_flags->raw_stat2 = stat[2];
+    out_flags->vbus_insert = ((stat[1] & AXP_IRQ1_VBUS_INSERT) != 0U);
+    out_flags->vbus_remove = ((stat[1] & AXP_IRQ1_VBUS_REMOVE) != 0U);
+    out_flags->pkey_short  = ((stat[1] & AXP_IRQ1_PKEY_SHORT)  != 0U);
+    out_flags->pkey_long   = ((stat[1] & AXP_IRQ1_PKEY_LONG)   != 0U);
+    out_flags->chg_done    = ((stat[2] & AXP_IRQ2_CHG_DONE)    != 0U);
+    out_flags->chg_start   = ((stat[2] & AXP_IRQ2_CHG_START)   != 0U);
+    return ESP_OK;
+}
+
 esp_err_t yby_hal_pmu_clear_irqs(void)
 {
     if (s_pmu_dev == NULL) {
@@ -278,6 +338,49 @@ esp_err_t yby_hal_pmu_clear_irqs(void)
     yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_IRQ_STAT0, 0xFF);
     yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_IRQ_STAT1, 0xFF);
     return yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_IRQ_STAT2, 0xFF);
+}
+
+esp_err_t yby_hal_pmu_restore_irqs(void)
+{
+    if (s_pmu_dev == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_IRQ_EN0, 0x00);
+    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_IRQ_EN1, AXP_IRQ1_DEFAULT_MASK);
+    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_pmu_dev, AXP_REG_IRQ_EN2, AXP_IRQ2_DEFAULT_MASK);
+    return yby_hal_pmu_clear_irqs();
+}
+
+esp_err_t yby_hal_pmu_register_irq_isr(yby_hal_pmu_irq_isr_cb_t cb, void *ctx)
+{
+    s_pmu_isr_cb = cb;
+    s_pmu_isr_ctx = ctx;
+
+    if (cb == NULL) {
+        gpio_set_intr_type(YBY_PIN_PMU_INT, GPIO_INTR_DISABLE);
+        if (s_pmu_isr_installed) {
+            gpio_isr_handler_remove(YBY_PIN_PMU_INT);
+            s_pmu_isr_installed = false;
+        }
+        return ESP_OK;
+    }
+
+    esp_err_t err = gpio_install_isr_service(0);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "gpio_install_isr_service failed (%s)", esp_err_to_name(err));
+        return err;
+    }
+
+    gpio_set_intr_type(YBY_PIN_PMU_INT, GPIO_INTR_NEGEDGE);
+    if (!s_pmu_isr_installed) {
+        err = gpio_isr_handler_add(YBY_PIN_PMU_INT, pmu_int_gpio_isr, NULL);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "gpio_isr_handler_add(PMU_INT) failed (%s)", esp_err_to_name(err));
+            return err;
+        }
+        s_pmu_isr_installed = true;
+    }
+    return ESP_OK;
 }
 
 esp_err_t yby_hal_pmu_prepare_sleep(bool enable_pwr_key_wake, bool cut_disp_touch_rail)

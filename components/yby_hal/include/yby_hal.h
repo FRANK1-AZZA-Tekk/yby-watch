@@ -64,13 +64,30 @@ typedef enum {
     YBY_PMU_RAIL_DC3_GNSS_LEGACY,
 } yby_pmu_rail_t;
 
+typedef struct {
+    bool pkey_short;
+    bool pkey_long;
+    bool vbus_insert;
+    bool vbus_remove;
+    bool chg_start;
+    bool chg_done;
+    uint8_t raw_stat0;
+    uint8_t raw_stat1;
+    uint8_t raw_stat2;
+} yby_pmu_irq_flags_t;
+
+typedef void (*yby_hal_pmu_irq_isr_cb_t)(void *ctx);
+
 esp_err_t yby_hal_pmu_init(void);
 esp_err_t yby_hal_pmu_set_rail(yby_pmu_rail_t rail, bool enable);
 esp_err_t yby_hal_pmu_get_rail(yby_pmu_rail_t rail, bool *enabled);
 esp_err_t yby_hal_pmu_set_charge_current_ma(uint16_t current_ma);
 esp_err_t yby_hal_pmu_read_status(yby_pmu_status_t *out_status);
+esp_err_t yby_hal_pmu_read_and_clear_irqs(yby_pmu_irq_flags_t *out_flags);
 esp_err_t yby_hal_pmu_clear_irqs(void);
+esp_err_t yby_hal_pmu_restore_irqs(void);
 esp_err_t yby_hal_pmu_prepare_sleep(bool enable_pwr_key_wake, bool cut_disp_touch_rail);
+esp_err_t yby_hal_pmu_register_irq_isr(yby_hal_pmu_irq_isr_cb_t cb, void *ctx);
 bool yby_hal_pmu_irq_pending(void);
 yby_hal_status_t yby_hal_pmu_diag(char *detail, size_t detail_len);
 
@@ -103,6 +120,8 @@ typedef struct {
 esp_err_t yby_hal_imu_init(void);
 esp_err_t yby_hal_imu_read_accel(yby_imu_sample_t *out_sample);
 bool yby_hal_imu_irq_active(void);
+bool yby_hal_imu_has_motion_wake_irq(void);
+esp_err_t yby_hal_imu_clear_irqs(void);
 esp_err_t yby_hal_imu_set_low_power(bool low_power);
 yby_hal_status_t yby_hal_imu_diag(char *detail, size_t detail_len);
 
@@ -142,6 +161,7 @@ typedef enum {
 } yby_haptic_effect_t;
 
 esp_err_t yby_hal_haptic_init(void);
+esp_err_t yby_hal_haptic_set_standby(bool standby);
 esp_err_t yby_hal_haptic_play(yby_haptic_effect_t effect);
 const char *yby_hal_haptic_effect_name(yby_haptic_effect_t effect);
 yby_hal_status_t yby_hal_haptic_diag(char *detail, size_t detail_len);
@@ -164,6 +184,7 @@ yby_hal_status_t yby_hal_lora_diag(char *detail, size_t detail_len);
 
 /* Sleep wake GPIO helpers (all GPIO access stays inside yby_hal) */
 uint64_t yby_hal_get_wakeup_pin_mask(bool wake_imu, bool wake_pwr_btn);
+esp_err_t yby_hal_prepare_light_sleep_wake_pins(bool wake_imu, bool wake_pwr_btn);
 esp_err_t yby_hal_isolate_pins_for_deep_sleep(bool keep_imu_wake, bool keep_pwr_wake);
 
 #ifdef __cplusplus

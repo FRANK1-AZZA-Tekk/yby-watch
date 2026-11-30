@@ -9,6 +9,8 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static const char *TAG = "yby_hal_disp";
 
@@ -18,11 +20,16 @@ static const char *TAG = "yby_hal_disp";
 #define YBY_BL_LEDC_MODE        LEDC_LOW_SPEED_MODE
 #define YBY_BL_LEDC_CHANNEL     LEDC_CHANNEL_0
 #define YBY_BL_LEDC_FREQ_HZ     5000
+#define YBY_DISP_DEFAULT_BL_PCT 65U
+#define ST7789_CMD_SLPIN        0x10
+#define ST7789_CMD_SLPOUT       0x11
 
 static esp_lcd_panel_io_handle_t s_io_handle = NULL;
 static esp_lcd_panel_handle_t s_panel_handle = NULL;
 static bool s_disp_online = false;
+static bool s_disp_sleeping = false;
 static uint8_t s_backlight_pct = 0;
+static uint8_t s_target_backlight_pct = YBY_DISP_DEFAULT_BL_PCT;
 
 static esp_err_t init_backlight_pwm(void)
 {
@@ -112,7 +119,8 @@ esp_err_t yby_hal_disp_init(void)
     }
 
     s_disp_online = true;
-    yby_hal_disp_set_backlight(65);
+    s_disp_sleeping = false;
+    yby_hal_disp_set_backlight(YBY_DISP_DEFAULT_BL_PCT);
     ESP_LOGI(TAG, "ST7789V3 240x240 display initialized (SCK=%d MOSI=%d CS=%d DC=%d BL=%d)",
              YBY_PIN_DISP_SCK, YBY_PIN_DISP_MOSI, YBY_PIN_DISP_CS,
              YBY_PIN_DISP_DC, YBY_PIN_DISP_BL);
@@ -128,24 +136,41 @@ esp_err_t yby_hal_disp_set_backlight(uint8_t percent)
         percent = 100U;
     }
     s_backlight_pct = percent;
-    uint32_t duty = (uint32_t)((percent * 255U) / 100U);
-    ledc_set_duty(YBY_BL_LEDC_MODE, YBY_BL_LEDC_CHANNEL, duty);
-    return ledc_update_duty(YBY_BL_LEDC_MODE, YBY_BL_LEDC_CHANNEL);
+    if (percent > 0U) {
+        s_target_backlight_pct = percent;
+        uint32_t duty = (uint32_t)((percent * 255U) / 100U);
+        ledc_set_duty(YBY_BL_LEDC_MODE, YBY_BL_LEDC_CHANNEL, duty);
+        return ledc_update_duty(YBY_BL_LEDC_MODE, YBY_BL_LEDC_CHANNEL);
+    }
+    return ledc_stop(YBY_BL_LEDC_MODE, YBY_BL_LEDC_CHANNEL, 0);
 }
 
 esp_err_t yby_hal_disp_set_sleep(bool sleep)
 {
-    if (!s_disp_online || s_panel_handle == NULL) {
+    if (!s_disp_online || s_panel_handle == NULL || s_io_handle == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (sleep == s_disp_sleeping) {
+        return ESP_OK;
+    }
     if (sleep) {
-        yby_hal_disp_set_backlight(0);
+        /* Cut backlight PWM cleanly without overwriting s_target_backlight_pct */
+        s_backlight_pct = 0;
+        ledc_stop(YBY_BL_LEDC_MODE, YBY_BL_LEDC_CHANNEL, 0);
         esp_lcd_panel_disp_on_off(s_panel_handle, false);
+        /* Enter ST7789V3 hardware Sleep In (0x10) to shut down internal DC/DC booster */
+        esp_lcd_panel_io_tx_param(s_io_handle, ST7789_CMD_SLPIN, NULL, 0);
+        vTaskDelay(pdMS_TO_TICKS(5));
         yby_hal_pmu_set_rail(YBY_PMU_RAIL_ALDO2_BL, false);
+        s_disp_sleeping = true;
     } else {
-        yby_hal_pmu_set_rail(YBY_PMU_RAIL_ALDO2_BL, true);
+        /* Exit ST7789V3 hardware Sleep Out (0x11) and allow 120 ms booster settle */
+        esp_lcd_panel_io_tx_param(s_io_handle, ST7789_CMD_SLPOUT, NULL, 0);
+        vTaskDelay(pdMS_TO_TICKS(120));
         esp_lcd_panel_disp_on_off(s_panel_handle, true);
-        yby_hal_disp_set_backlight(s_backlight_pct > 0 ? s_backlight_pct : 65);
+        yby_hal_pmu_set_rail(YBY_PMU_RAIL_ALDO2_BL, true);
+        yby_hal_disp_set_backlight(s_target_backlight_pct > 0U ? s_target_backlight_pct : YBY_DISP_DEFAULT_BL_PCT);
+        s_disp_sleeping = false;
     }
     return ESP_OK;
 }

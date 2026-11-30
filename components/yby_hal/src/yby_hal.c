@@ -101,9 +101,24 @@ uint64_t yby_hal_get_wakeup_pin_mask(bool wake_imu, bool wake_pwr_btn)
     return mask;
 }
 
+esp_err_t yby_hal_prepare_light_sleep_wake_pins(bool wake_imu, bool wake_pwr_btn)
+{
+    if (wake_pwr_btn && rtc_gpio_is_valid_gpio(YBY_PIN_PMU_INT)) {
+        rtc_gpio_pullup_en(YBY_PIN_PMU_INT);
+        rtc_gpio_pulldown_dis(YBY_PIN_PMU_INT);
+    }
+    if (wake_imu && rtc_gpio_is_valid_gpio(YBY_PIN_IMU_INT)) {
+        rtc_gpio_pullup_en(YBY_PIN_IMU_INT);
+        rtc_gpio_pulldown_dis(YBY_PIN_IMU_INT);
+    }
+    return ESP_OK;
+}
+
 esp_err_t yby_hal_isolate_pins_for_deep_sleep(bool keep_imu_wake, bool keep_pwr_wake)
 {
     const gpio_num_t sleep_isolate_pins[] = {
+        YBY_PIN_I2C0_SDA,
+        YBY_PIN_I2C0_SCL,
         YBY_PIN_DISP_MOSI,
         YBY_PIN_DISP_SCK,
         YBY_PIN_DISP_CS,
@@ -131,18 +146,28 @@ esp_err_t yby_hal_isolate_pins_for_deep_sleep(bool keep_imu_wake, bool keep_pwr_
     };
 
     for (size_t i = 0; i < sizeof(sleep_isolate_pins) / sizeof(sleep_isolate_pins[0]); ++i) {
-        gpio_reset_pin(sleep_isolate_pins[i]);
-        gpio_set_direction(sleep_isolate_pins[i], GPIO_MODE_INPUT);
-        gpio_set_pull_mode(sleep_isolate_pins[i], GPIO_FLOATING);
+        gpio_num_t pin = sleep_isolate_pins[i];
+        if (rtc_gpio_is_valid_gpio(pin)) {
+            rtc_gpio_isolate(pin);
+        } else {
+            gpio_reset_pin(pin);
+            gpio_set_direction(pin, GPIO_MODE_INPUT);
+            gpio_set_pull_mode(pin, GPIO_FLOATING);
+        }
     }
 
     if (keep_pwr_wake && rtc_gpio_is_valid_gpio(YBY_PIN_PMU_INT)) {
         rtc_gpio_pullup_en(YBY_PIN_PMU_INT);
         rtc_gpio_pulldown_dis(YBY_PIN_PMU_INT);
+    } else if (rtc_gpio_is_valid_gpio(YBY_PIN_PMU_INT)) {
+        rtc_gpio_isolate(YBY_PIN_PMU_INT);
     }
+
     if (keep_imu_wake && rtc_gpio_is_valid_gpio(YBY_PIN_IMU_INT)) {
         rtc_gpio_pullup_en(YBY_PIN_IMU_INT);
         rtc_gpio_pulldown_dis(YBY_PIN_IMU_INT);
+    } else if (rtc_gpio_is_valid_gpio(YBY_PIN_IMU_INT)) {
+        rtc_gpio_isolate(YBY_PIN_IMU_INT);
     }
 
     return ESP_OK;

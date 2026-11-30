@@ -43,7 +43,21 @@ static const uint8_t s_haptic_sequences[YBY_HAPTIC_PATTERN_COUNT][DRV2605_MAX_SE
 
 static i2c_master_dev_handle_t s_drv_dev = NULL;
 static bool s_drv_online = false;
+static bool s_drv_standby = false;
 static uint8_t s_status_reg = 0;
+
+static esp_err_t drv2605_configure_active(void)
+{
+    /* Exit standby, internal trigger mode (0x00), ERM motor, Library 1 */
+    esp_err_t err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_drv_dev, DRV2605_REG_MODE, 0x00);
+    if (err == ESP_OK) {
+        err = yby_hal_i2c_update_bits(YBY_I2C_BUS_MAIN, s_drv_dev, DRV2605_REG_FEEDBACK, 0x80, 0x00);
+    }
+    if (err == ESP_OK) {
+        err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_drv_dev, DRV2605_REG_LIB_SEL, 0x01);
+    }
+    return err;
+}
 
 const char *yby_hal_haptic_effect_name(yby_haptic_effect_t effect)
 {
@@ -85,15 +99,39 @@ esp_err_t yby_hal_haptic_init(void)
 
     yby_hal_i2c_read_regs(YBY_I2C_BUS_MAIN, s_drv_dev, DRV2605_REG_STATUS, &s_status_reg, 1);
 
-    /* Exit standby, internal trigger mode (0x00), ERM motor, Library 1 */
-    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_drv_dev, DRV2605_REG_MODE, 0x00);
-    yby_hal_i2c_update_bits(YBY_I2C_BUS_MAIN, s_drv_dev, DRV2605_REG_FEEDBACK, 0x80, 0x00);
-    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_drv_dev, DRV2605_REG_LIB_SEL, 0x01);
+    drv2605_configure_active();
 
     s_drv_online = true;
+    s_drv_standby = false;
     ESP_LOGI(TAG, "DRV2605 ready on I2C0 0x%02X (status=0x%02X, ERM lib 1, 7 patterns)",
              YBY_I2C_ADDR_DRV2605, s_status_reg);
     return ESP_OK;
+}
+
+esp_err_t yby_hal_haptic_set_standby(bool standby)
+{
+    if (!s_drv_online || s_drv_dev == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (standby == s_drv_standby) {
+        return ESP_OK;
+    }
+    if (standby) {
+        /* Software standby + cut BLDO2 rail to eliminate quiescent draw in BODY/SLEEP */
+        (void)yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_drv_dev, DRV2605_REG_MODE, 0x40);
+        yby_hal_pmu_set_rail(YBY_PMU_RAIL_BLDO2_HAPTIC, false);
+        s_drv_standby = true;
+        return ESP_OK;
+    }
+
+    /* Power BLDO2 back up and restore ERM + Library 1 configuration */
+    yby_hal_pmu_set_rail(YBY_PMU_RAIL_BLDO2_HAPTIC, true);
+    vTaskDelay(pdMS_TO_TICKS(2));
+    esp_err_t err = drv2605_configure_active();
+    if (err == ESP_OK) {
+        s_drv_standby = false;
+    }
+    return err;
 }
 
 esp_err_t yby_hal_haptic_play(yby_haptic_effect_t effect)
@@ -103,6 +141,12 @@ esp_err_t yby_hal_haptic_play(yby_haptic_effect_t effect)
     }
     if (!s_drv_online || s_drv_dev == NULL) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (s_drv_standby) {
+        esp_err_t wake_err = yby_hal_haptic_set_standby(false);
+        if (wake_err != ESP_OK) {
+            return wake_err;
+        }
     }
 
     const uint8_t *seq = s_haptic_sequences[effect];

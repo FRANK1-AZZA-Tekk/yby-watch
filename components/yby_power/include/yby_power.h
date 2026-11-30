@@ -53,9 +53,11 @@ typedef struct {
 typedef void (*yby_power_event_cb_t)(yby_power_event_t evt,
                                      const yby_power_telemetry_t *telemetry,
                                      void *ctx);
+typedef void (*yby_power_pre_sleep_cb_t)(bool deep_sleep, void *ctx);
 
 esp_err_t yby_power_init(const yby_power_config_t *cfg);
 void yby_power_register_callback(yby_power_event_cb_t cb, void *ctx);
+void yby_power_register_pre_sleep_hook(yby_power_pre_sleep_cb_t cb, void *ctx);
 esp_err_t yby_power_start(void);
 esp_err_t yby_power_set_mode(yby_power_mode_t mode);
 void yby_power_set_deep_sleep_blocked(bool blocked);
@@ -64,6 +66,13 @@ esp_err_t yby_power_enter_light_sleep(bool wake_imu, bool wake_pwr_btn);
 esp_err_t yby_power_enter_deep_sleep(bool wake_imu, bool wake_pwr_btn, uint32_t timer_sec);
 esp_err_t yby_power_get_telemetry(yby_power_telemetry_t *out);
 const char *yby_power_mode_str(yby_power_mode_t mode);
+
+/* Pure deterministic helpers (unit-testable) */
+bool yby_power_eval_low_battery_edge(bool battery_present,
+                                     bool charging,
+                                     uint8_t battery_pct,
+                                     bool *latched_state);
+uint32_t yby_power_accumulate_uwh(uint32_t power_mw, uint64_t delta_ms, uint64_t *rem_mw_ms);
 
 #ifdef __cplusplus
 }

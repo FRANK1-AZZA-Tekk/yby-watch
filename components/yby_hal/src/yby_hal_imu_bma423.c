@@ -13,9 +13,14 @@ static const char *TAG = "yby_hal_imu";
 /* Bosch BMA423 registers */
 #define BMA423_REG_CHIP_ID          0x00
 #define BMA423_REG_ACC_DATA_X_L     0x12
+#define BMA423_REG_INT_STAT_0       0x1C
+#define BMA423_REG_INT_STAT_1       0x1D
 #define BMA423_REG_ACC_CONF         0x40
 #define BMA423_REG_ACC_RANGE        0x41
 #define BMA423_REG_INT1_IO_CTRL     0x53
+#define BMA423_REG_INT_LATCH        0x55
+#define BMA423_REG_INT1_MAP         0x56
+#define BMA423_REG_INT_MAP_DATA     0x58
 #define BMA423_REG_PWR_CONF         0x7C
 #define BMA423_REG_PWR_CTRL         0x7D
 #define BMA423_REG_CMD              0x7E
@@ -72,12 +77,20 @@ esp_err_t yby_hal_imu_init(void)
 
     /* INT1 output enabled, open-drain, active-LOW (bit3=output_en, bit2=od, bit1=0 active low) */
     yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_imu_dev, BMA423_REG_INT1_IO_CTRL, 0x0C);
+    /*
+     * Explicitly keep INT1 unmapped in Core v0.1 until Bosch BMA423 motion config blob
+     * is integrated (mapping DRDY would wake ESP32-S3 Light Sleep every ODR cycle).
+     */
+    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_imu_dev, BMA423_REG_INT_LATCH, 0x00);
+    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_imu_dev, BMA423_REG_INT1_MAP, 0x00);
+    yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_imu_dev, BMA423_REG_INT_MAP_DATA, 0x00);
 
     /* Enable accelerometer */
     yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_imu_dev, BMA423_REG_PWR_CTRL, 0x04);
     vTaskDelay(pdMS_TO_TICKS(5));
 
     s_imu_online = true;
+    yby_hal_imu_clear_irqs();
     ESP_LOGI(TAG, "BMA423 ready on I2C0 (chip_id=0x%02X, INT1=GPIO%d active-LOW)",
              s_chip_id, YBY_PIN_IMU_INT);
     return ESP_OK;
@@ -115,17 +128,43 @@ bool yby_hal_imu_irq_active(void)
     return (gpio_get_level(YBY_PIN_IMU_INT) == 0);
 }
 
+bool yby_hal_imu_has_motion_wake_irq(void)
+{
+    /* Core v0.1 uses raw accel polling without Bosch feature config blob; PWR button handles EXT1 wake */
+    return false;
+}
+
+esp_err_t yby_hal_imu_clear_irqs(void)
+{
+    if (!s_imu_online || s_imu_dev == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    uint8_t stat[2] = {0};
+    return yby_hal_i2c_read_regs(YBY_I2C_BUS_MAIN, s_imu_dev, BMA423_REG_INT_STAT_0, stat, sizeof(stat));
+}
+
 esp_err_t yby_hal_imu_set_low_power(bool low_power)
 {
     if (!s_imu_online || s_imu_dev == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    /* Low power: 12.5 Hz ODR + advance power save; Normal: 50 Hz ODR */
-    uint8_t acc_conf = low_power ? 0x05 : 0x27;
-    uint8_t pwr_conf = low_power ? 0x01 : 0x00;
-    esp_err_t err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_imu_dev, BMA423_REG_ACC_CONF, acc_conf);
-    if (err == ESP_OK) {
-        err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_imu_dev, BMA423_REG_PWR_CONF, pwr_conf);
+    /*
+     * BMA423 datasheet requires >= 450 us delay after exiting advance power save (PWR_CONF=0x00)
+     * before writing ACC_CONF; when entering low power, write ACC_CONF before enabling adv_power_save.
+     */
+    esp_err_t err;
+    if (low_power) {
+        err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_imu_dev, BMA423_REG_ACC_CONF, 0x05);
+        if (err == ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(1));
+            err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_imu_dev, BMA423_REG_PWR_CONF, 0x01);
+        }
+    } else {
+        err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_imu_dev, BMA423_REG_PWR_CONF, 0x00);
+        if (err == ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(1));
+            err = yby_hal_i2c_write_reg(YBY_I2C_BUS_MAIN, s_imu_dev, BMA423_REG_ACC_CONF, 0x27);
+        }
     }
     return err;
 }
