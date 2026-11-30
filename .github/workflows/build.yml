@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   python-tests:
-    name: Python Diagnostic Parser Tests
+    name: Static Gates, YAML & Python Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -26,6 +26,19 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Validate workflow and component YAML files
+        run: |
+          python3 -m pip install --quiet pyyaml
+          python3 -c "
+          import glob, yaml
+          files = sorted(glob.glob('.github/workflows/*.yml') + glob.glob('**/idf_component.yml', recursive=True))
+          assert files, 'No YAML files found'
+          for path in files:
+              with open(path, 'r', encoding='utf-8') as f:
+                  yaml.safe_load(f)
+              print(f'YAML OK: {path}')
+          "
 
       - name: Run boot diagnostic parser unit tests
         run: python3 -m unittest discover -s test/scripts -v
@@ -37,6 +50,33 @@ jobs:
             exit 1
           fi
           echo "OK: Zero direct gpio_* calls outside components/yby_hal/"
+
+      - name: Verify strict UI 6-color monochrome+red palette
+        run: |
+          python3 -c "
+          import glob, re, sys
+          allowed = {'000000', 'FFFFFF', '8A8F98', '3A3F46', '1A1D21', 'FF3B30'}
+          bad = []
+          for path in sorted(glob.glob('components/yby_ui/src/*.[ch]')):
+              with open(path, 'r', encoding='utf-8') as f:
+                  for lineno, line in enumerate(f, 1):
+                      for m in re.finditer(r'0x([0-9A-Fa-f]{6})U?', line):
+                          col = m.group(1).upper()
+                          if col not in allowed:
+                              bad.append(f'{path}:{lineno}: disallowed color 0x{col}')
+          if bad:
+              print('\n'.join(bad))
+              sys.exit(1)
+          print('OK: UI palette strictly restricted to 6 approved monochrome+red tokens')
+          "
+
+      - name: Verify per-component Unity test suites exist
+        run: |
+          for comp in yby_hal yby_power yby_sense yby_ui yby_shell yby_offline; do
+            test -f "components/${comp}/test/CMakeLists.txt"
+            test -f "components/${comp}/test/test_${comp}.c"
+          done
+          echo "OK: All 6 per-component Unity test suites present"
 
   build-esp32s3:
     name: Build Firmware (ESP32-S3 / ESP-IDF v5.4.1)

@@ -10,6 +10,14 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ### Adicionado
 
+- **Design System Nothing-Inspired e 11 Telas Obrigatórias (`components/yby_ui` + `docs/design-system.md`):**
+  - Paleta estritamente monocromática + vermelho exclusivo para erro/crítico (`#000000`, `#FFFFFF`, `#8A8F98`, `#3A3F46`, `#1A1D21`, `#FF3B30`), geometria flat industrial (`radius <= 2 px`, bordas `1–2 px`, zero gradientes/sombras) e alvos de toque `>= 44 px`.
+  - 3 camadas tipográficas: renderer `5x7` dot-matrix leve (`yby_ui_dotmatrix.c`, sem `lv_canvas` em RAM), Body `Montserrat 14/16` e Metadata mono `UNSCII 8` (`sdkconfig.defaults` enxuto sem `Montserrat 20/36`).
+  - Todas as 11 telas implementadas em slot único reutilizável (baixo consumo de RAM): Boot, Home, Status, Notification, Confirmation, Error, Offline, Focus, Voice Overlay (contrato visual passivo, sem microfone/ASR/LLM/TTS), Safe Mode e Diagnostic.
+- **Linguagem Háptica Consistente (7 Padrões DRV2605 em `components/yby_hal`):**
+  - Sequenciador hardware `WAVESEQ1..WAVESEQ8` não-bloqueante (seguro para TWDT) com 7 padrões distintos: `CLICK`, `DOUBLE_CLICK`, `CRITICAL_ALERT`, `ACTION_DONE`, `ERROR`, `FOCUS` e `BOOT_IDENTITY`.
+- **Suítes de Teste Unity por Componente (`components/<comp>/test/`):**
+  - Testes ESP-IDF padrão para `yby_hal`, `yby_power`, `yby_sense`, `yby_ui`, `yby_shell` e `yby_offline`, cobrindo fluxo nominal, falhas, degradação/Safe Mode, políticas de rádio/segurança e recuperação.
 - **Hardening de Segurança BLE (`yby_ble` + `sdkconfig.defaults`):**
   - LE Secure Connections obrigatório (`sm_sc=1`, `sm_sc_only=1`, `sm_mitm=1`, legado desabilitado).
   - Bonding persistente em NVS (`ble_store_config_init`) e Privacidade com endereço aleatório resolúvel (RPA, rotação de 900 s).
@@ -27,7 +35,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
   - `components/yby_hal`: abstração isolada de hardware para LilyGO T-Watch S3 Plus LoRa SX1262 (AXP2101, ST7789V3, FT6336U, BMA423, PCF8563, DRV2605L, MAX98357A em standby).
   - `components/yby_power`: gestão de modos (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`), leitura de bateria via AXP2101 e preparo de Light/Deep Sleep.
   - `components/yby_sense`: detecção de gestos BMA423 (`RAISE_WRIST`, `WRIST_TWIST`, `DOUBLE_TAP`, `INACTIVITY`, `SLEEP_DETECTED`) com limiares configuráveis em `main/yby_config.h` e isolamento total do microfone PDM.
-  - `components/yby_shell`: FSM completa (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`), 5 telas LVGL mínimas e serviço BLE NimBLE `YBY-Watch`.
+  - `components/yby_shell`: FSM completa (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`), integração com todas as 11 telas LVGL e serviço BLE NimBLE `YBY-Watch`.
   - `components/yby_offline`: fila offline circular persistida em NVS com drenagem controlada ao reconectar BLE.
 - **Diagnóstico Estruturado de Boot e PSRAM:**
   - `[BOOT_DIAG]` com os 10 periféricos padronizados (`PMU_AXP2101`, `DISPLAY_ST7789`, `TOUCH_FT6336`, `IMU_BMA423`, `RTC_PCF8563`, `HAPTIC_DRV2605`, `AUDIO_MAX98357`, `LORA_SX1262`, `GNSS_M10Q`, `MIC_PDM`).
@@ -38,7 +46,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - **Serviço BLE GATT de Validação (6 características):**
   - Telemetria (`79627901`), Notificação (`79627902`), Confirmação MCP explícita (`79627903`), Sincronização de Hora (`79627904`), Comando de Teste (`79627905`) e Drenagem Offline (`79627906`), com logs `[BLE_EVENT]`, reinício automático de advertising e timeout de ociosidade com retorno a `BODY`.
 - **Documentação de Bancada e CI:**
-  - Fluxo de flash multiplataforma (`README.md`), mapa de hardware com seção PSRAM (`docs/hardware-map.md`), checklist executável de 11 testes físicos (`docs/bench-tests.md`), guia de calibração de gestos (`docs/gesture-calibration.md`), guia de medição real de energia (`docs/power-budget.md`), notas de release (`docs/release-notes.md`) e CI GitHub Actions (`.github/workflows/build.yml`).
+  - Design System (`docs/design-system.md`), fluxo de flash multiplataforma (`README.md`), mapa de hardware com seção PSRAM (`docs/hardware-map.md`), checklist executável de 11 testes físicos (`docs/bench-tests.md`), guia de calibração de gestos (`docs/gesture-calibration.md`), guia de medição real de energia (`docs/power-budget.md`), notas de release (`docs/release-notes.md`) e CI GitHub Actions com validação de YAML, paleta estrita, isolamento HAL, testes Python e build ESP-IDF v5.4.1 (`.github/workflows/build.yml`).
 
 ### Política de Segurança e Energia Preservada
 
