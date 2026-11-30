@@ -1,0 +1,65 @@
+#ifndef YBY_SHELL_H
+#define YBY_SHELL_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+#include "freertos/FreeRTOS.h"
+#include "yby_hal.h"
+#include "yby_power.h"
+#include "yby_sense.h"
+#include "yby_ui.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    YBY_STATE_BODY = 0,
+    YBY_STATE_AWAKE,
+    YBY_STATE_LINKED,
+    YBY_STATE_OFFLINE,
+    YBY_STATE_SLEEP,
+} yby_state_t;
+
+typedef enum {
+    YBY_EVT_GESTURE = 0,
+    YBY_EVT_POWER,
+    YBY_EVT_UI_ACTION,
+    YBY_EVT_BLE_CONNECTED,
+    YBY_EVT_BLE_DISCONNECTED,
+    YBY_EVT_BLE_NOTIFICATION,
+    YBY_EVT_BLE_CONFIRM_REQ,
+    YBY_EVT_BLE_TIME_SYNC,
+} yby_shell_evt_type_t;
+
+typedef struct {
+    yby_shell_evt_type_t type;
+    uint32_t id;
+    int32_t code;
+    char title[24];
+    char text[64];
+} yby_shell_event_t;
+
+typedef struct {
+    const char *device_name;
+    uint32_t event_queue_len;
+    uint32_t screen_timeout_ms;
+    uint32_t sleep_timeout_ms;
+    uint32_t task_priority;
+    uint32_t task_stack_bytes;
+    bool require_mcp_confirm;
+} yby_shell_config_t;
+
+esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
+                          const yby_hal_diag_report_t *boot_diag);
+esp_err_t yby_shell_post_event(const yby_shell_event_t *evt, TickType_t timeout_ticks);
+yby_state_t yby_shell_get_state(void);
+const char *yby_shell_state_str(yby_state_t state);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* YBY_SHELL_H */

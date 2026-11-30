@@ -1,0 +1,15 @@
+idf_component_register(
+    SRCS
+        "src/yby_ui.c"
+        "src/yby_ui_hud.c"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "src"
+    REQUIRES
+        yby_hal
+        lvgl
+        esp_lvgl_port
+        esp_timer
+        log
+)

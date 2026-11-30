@@ -1,0 +1,522 @@
+#include "yby_shell.h"
+#include "yby_ble.h"
+#include "yby_hal.h"
+#include "yby_offline.h"
+#include "yby_power.h"
+#include "yby_sense.h"
+#include "yby_ui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+
+static const char *TAG = "yby_shell";
+
+static yby_shell_config_t s_cfg = {0};
+static yby_hal_diag_report_t s_boot_diag = {0};
+static QueueHandle_t s_evt_queue = NULL;
+static TaskHandle_t s_shell_task = NULL;
+
+static yby_state_t s_state = YBY_STATE_AWAKE;
+static bool s_silent_mode = false;
+static bool s_ble_linked = false;
+static int64_t s_last_activity_ms = 0;
+
+static int64_t now_ms(void)
+{
+    return esp_timer_get_time() / 1000LL;
+}
+
+static void play_haptic_if_allowed(yby_haptic_effect_t effect, bool bypass_silent)
+{
+    if (!s_silent_mode || bypass_silent) {
+        yby_hal_haptic_play(effect);
+    }
+}
+
+static void transition_state(yby_state_t next)
+{
+    if (s_state == next) {
+        return;
+    }
+    ESP_LOGI(TAG, "FSM transition: %s -> %s",
+             yby_shell_state_str(s_state), yby_shell_state_str(next));
+    s_state = next;
+
+    switch (next) {
+        case YBY_STATE_BODY:    yby_power_set_mode(YBY_PWR_MODE_BODY); break;
+        case YBY_STATE_AWAKE:   yby_power_set_mode(YBY_PWR_MODE_AWAKE); break;
+        case YBY_STATE_LINKED:  yby_power_set_mode(YBY_PWR_MODE_LINKED); break;
+        case YBY_STATE_OFFLINE: yby_power_set_mode(YBY_PWR_MODE_OFFLINE); break;
+        case YBY_STATE_SLEEP:   yby_power_set_mode(YBY_PWR_MODE_SLEEP); break;
+        default: break;
+    }
+}
+
+static void refresh_hud(void)
+{
+    yby_rtc_time_t rtc = {0};
+    yby_hal_rtc_get_time(&rtc);
+
+    yby_power_telemetry_t pwr = {0};
+    yby_power_get_telemetry(&pwr);
+
+    yby_offline_stats_t qst = {0};
+    yby_offline_get_stats(&qst);
+
+    yby_ui_hud_state_t hud = {0};
+    hud.hour = rtc.hour;
+    hud.minute = rtc.minute;
+    hud.battery_pct = pwr.battery_pct;
+    hud.charging = pwr.charging;
+    hud.ble_connected = s_ble_linked;
+    hud.silent_mode = s_silent_mode;
+    hud.offline_count = qst.count;
+
+    if (s_silent_mode) {
+        snprintf(hud.system_status, sizeof(hud.system_status), "%s (SIL)",
+                 yby_shell_state_str(s_state));
+    } else {
+        snprintf(hud.system_status, sizeof(hud.system_status), "%s",
+                 yby_shell_state_str(s_state));
+    }
+
+    yby_ui_update_hud(&hud);
+}
+
+static void format_telemetry_json(char *out_buf, size_t max_len, void *ctx)
+{
+    (void)ctx;
+    yby_power_telemetry_t pwr = {0};
+    yby_power_get_telemetry(&pwr);
+
+    yby_offline_stats_t qst = {0};
+    yby_offline_get_stats(&qst);
+
+    snprintf(out_buf, max_len,
+             "{\"st\":\"%s\",\"bat\":%u,\"mv\":%u,\"chg\":%d,\"sil\":%d,\"q\":%u,\"drop\":%lu,\"lora\":0,\"gnss\":0}",
+             yby_shell_state_str(s_state),
+             (unsigned)pwr.battery_pct,
+             (unsigned)pwr.battery_mv,
+             pwr.charging ? 1 : 0,
+             s_silent_mode ? 1 : 0,
+             (unsigned)qst.count,
+             (unsigned long)qst.dropped_count);
+}
+
+static esp_err_t offline_ble_tx(const yby_offline_event_t *evt, void *ctx)
+{
+    (void)ctx;
+    return yby_ble_send_offline_event(evt);
+}
+
+static void sync_offline_queue_if_linked(void)
+{
+    if (!s_ble_linked) {
+        return;
+    }
+    size_t sent = 0;
+    yby_offline_sync_drain(offline_ble_tx, NULL, &sent);
+    if (sent > 0) {
+        ESP_LOGI(TAG, "Synchronized %u offline event(s) over BLE", (unsigned)sent);
+    }
+}
+
+static void wake_to_active_session(void)
+{
+    s_last_activity_ms = now_ms();
+    if (s_ble_linked) {
+        transition_state(YBY_STATE_LINKED);
+    } else {
+        yby_offline_stats_t qst = {0};
+        yby_offline_get_stats(&qst);
+        transition_state(qst.count > 0 ? YBY_STATE_OFFLINE : YBY_STATE_AWAKE);
+    }
+    refresh_hud();
+}
+
+static void handle_status_button(void)
+{
+    yby_power_telemetry_t pwr = {0};
+    yby_power_get_telemetry(&pwr);
+
+    yby_offline_stats_t qst = {0};
+    yby_offline_get_stats(&qst);
+
+    unsigned ok_cnt = 0;
+    for (size_t i = 0; i < s_boot_diag.count; ++i) {
+        if (s_boot_diag.entries[i].status == YBY_HAL_OK ||
+            s_boot_diag.entries[i].status == YBY_HAL_DISABLED_BY_POLICY) {
+            ok_cnt++;
+        }
+    }
+
+    char summary[128];
+    snprintf(summary, sizeof(summary),
+             "Estado: %s\nBat: %u%% (%umV)\nBLE: %s\nFila: %u (drop %lu)\nHAL: %u/%u OK\nLoRa/GPS: OFF",
+             yby_shell_state_str(s_state),
+             (unsigned)pwr.battery_pct,
+             (unsigned)pwr.battery_mv,
+             s_ble_linked ? "LINKED" : "OFFLINE",
+             (unsigned)qst.count,
+             (unsigned long)qst.dropped_count,
+             ok_cnt,
+             (unsigned)s_boot_diag.count);
+
+    yby_ui_show_status_card(summary);
+
+    char tel[160];
+    format_telemetry_json(tel, sizeof(tel), NULL);
+    if (s_ble_linked) {
+        yby_ble_notify_telemetry(tel);
+    } else {
+        yby_offline_enqueue(YBY_OFFLINE_EVT_TELEMETRY, "status_check");
+    }
+}
+
+static void handle_time_sync(const char *iso)
+{
+    unsigned y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+    if (sscanf(iso, "%u-%u-%u %u:%u:%u", &y, &mo, &d, &h, &mi, &s) == 6) {
+        yby_rtc_time_t t = {
+            .year = (uint16_t)y,
+            .month = (uint8_t)mo,
+            .day = (uint8_t)d,
+            .weekday = 0,
+            .hour = (uint8_t)h,
+            .minute = (uint8_t)mi,
+            .second = (uint8_t)s,
+            .valid = true,
+        };
+        if (yby_hal_rtc_set_time(&t) == ESP_OK) {
+            ESP_LOGI(TAG, "RTC synced via BLE: %04u-%02u-%02u %02u:%02u:%02u",
+                     y, mo, d, h, mi, s);
+            refresh_hud();
+        }
+    }
+}
+
+/* Subsystem callbacks -> FreeRTOS event queue */
+static void sense_cb(yby_gesture_t gesture, int64_t ts_ms, void *ctx)
+{
+    (void)ts_ms;
+    (void)ctx;
+    yby_shell_event_t evt = {
+        .type = YBY_EVT_GESTURE,
+        .code = (int32_t)gesture,
+    };
+    yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void power_cb(yby_power_event_t pwr_evt, const yby_power_telemetry_t *tel, void *ctx)
+{
+    (void)tel;
+    (void)ctx;
+    yby_shell_event_t evt = {
+        .type = YBY_EVT_POWER,
+        .code = (int32_t)pwr_evt,
+    };
+    yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void ui_action_cb(yby_ui_action_t action, uint32_t req_id, void *ctx)
+{
+    (void)ctx;
+    yby_shell_event_t evt = {
+        .type = YBY_EVT_UI_ACTION,
+        .id = req_id,
+        .code = (int32_t)action,
+    };
+    yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void ble_on_connected(void *ctx)
+{
+    (void)ctx;
+    yby_shell_event_t evt = {.type = YBY_EVT_BLE_CONNECTED};
+    yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void ble_on_disconnected(void *ctx)
+{
+    (void)ctx;
+    yby_shell_event_t evt = {.type = YBY_EVT_BLE_DISCONNECTED};
+    yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void ble_on_notification(const char *title, const char *body, void *ctx)
+{
+    (void)ctx;
+    yby_shell_event_t evt = {.type = YBY_EVT_BLE_NOTIFICATION};
+    snprintf(evt.title, sizeof(evt.title), "%s", title ? title : "YBY");
+    snprintf(evt.text, sizeof(evt.text), "%s", body ? body : "");
+    yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void ble_on_confirm_req(uint32_t req_id, const char *question, void *ctx)
+{
+    (void)ctx;
+    yby_shell_event_t evt = {
+        .type = YBY_EVT_BLE_CONFIRM_REQ,
+        .id = req_id,
+    };
+    snprintf(evt.text, sizeof(evt.text), "%s", question ? question : "Confirmar?");
+    yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void ble_on_time_sync(const char *iso, void *ctx)
+{
+    (void)ctx;
+    yby_shell_event_t evt = {.type = YBY_EVT_BLE_TIME_SYNC};
+    snprintf(evt.text, sizeof(evt.text), "%s", iso ? iso : "");
+    yby_shell_post_event(&evt, pdMS_TO_TICKS(20));
+}
+
+static void process_event(const yby_shell_event_t *evt)
+{
+    switch (evt->type) {
+        case YBY_EVT_GESTURE: {
+            yby_gesture_t g = (yby_gesture_t)evt->code;
+            if (g == YBY_GESTURE_RAISE_WRIST || g == YBY_GESTURE_DOUBLE_TAP) {
+                wake_to_active_session();
+                play_haptic_if_allowed(YBY_HAPTIC_CLICK, false);
+            } else if (g == YBY_GESTURE_WRIST_TWIST) {
+                if (s_state == YBY_STATE_AWAKE || s_state == YBY_STATE_LINKED ||
+                    s_state == YBY_STATE_OFFLINE) {
+                    yby_ui_return_home();
+                    s_last_activity_ms = now_ms();
+                }
+            } else if (g == YBY_GESTURE_INACTIVITY) {
+                if (s_state != YBY_STATE_BODY && s_state != YBY_STATE_SLEEP) {
+                    yby_ui_return_home();
+                    transition_state(YBY_STATE_BODY);
+                }
+            } else if (g == YBY_GESTURE_SLEEP_DETECTED) {
+                yby_ui_return_home();
+                yby_offline_flush_nvs();
+                transition_state(YBY_STATE_SLEEP);
+            }
+            break;
+        }
+
+        case YBY_EVT_POWER: {
+            yby_power_event_t pe = (yby_power_event_t)evt->code;
+            if (pe == YBY_PWR_EVT_PWR_KEY_SHORT) {
+                if (s_state == YBY_STATE_BODY || s_state == YBY_STATE_SLEEP) {
+                    wake_to_active_session();
+                    play_haptic_if_allowed(YBY_HAPTIC_CLICK, true);
+                } else {
+                    yby_ui_return_home();
+                    transition_state(YBY_STATE_BODY);
+                }
+            } else if (pe == YBY_PWR_EVT_LOW_BATTERY) {
+                yby_offline_enqueue(YBY_OFFLINE_EVT_SYSTEM, "low_battery");
+                refresh_hud();
+            } else {
+                refresh_hud();
+            }
+            break;
+        }
+
+        case YBY_EVT_UI_ACTION: {
+            yby_ui_action_t act = (yby_ui_action_t)evt->code;
+            s_last_activity_ms = now_ms();
+            if (act == YBY_UI_ACTION_STATUS) {
+                play_haptic_if_allowed(YBY_HAPTIC_CLICK, true);
+                handle_status_button();
+            } else if (act == YBY_UI_ACTION_TOGGLE_SILENT) {
+                s_silent_mode = !s_silent_mode;
+                play_haptic_if_allowed(YBY_HAPTIC_DOUBLE_CLICK, true);
+                ESP_LOGI(TAG, "Silent mode: %s", s_silent_mode ? "ON" : "OFF");
+                refresh_hud();
+            } else if (act == YBY_UI_ACTION_NOTIF_DISMISS) {
+                play_haptic_if_allowed(YBY_HAPTIC_CLICK, false);
+                refresh_hud();
+            } else if (act == YBY_UI_ACTION_CONFIRM_APPROVE ||
+                       act == YBY_UI_ACTION_CONFIRM_REJECT) {
+                bool approved = (act == YBY_UI_ACTION_CONFIRM_APPROVE);
+                play_haptic_if_allowed(approved ? YBY_HAPTIC_CONFIRM : YBY_HAPTIC_CLICK, true);
+                ESP_LOGI(TAG, "Sensitive MCP action id=%lu %s by user",
+                         (unsigned long)evt->id, approved ? "APPROVED" : "REJECTED");
+                if (s_ble_linked) {
+                    yby_ble_notify_confirm_reply(evt->id, approved);
+                } else {
+                    char payload[32];
+                    snprintf(payload, sizeof(payload), "%s:%lu",
+                             approved ? "APPROVED" : "REJECTED", (unsigned long)evt->id);
+                    yby_offline_enqueue(YBY_OFFLINE_EVT_CONFIRM_REPLY, payload);
+                }
+                refresh_hud();
+            }
+            break;
+        }
+
+        case YBY_EVT_BLE_CONNECTED:
+            s_ble_linked = true;
+            if (s_state != YBY_STATE_BODY && s_state != YBY_STATE_SLEEP) {
+                transition_state(YBY_STATE_LINKED);
+            }
+            sync_offline_queue_if_linked();
+            refresh_hud();
+            break;
+
+        case YBY_EVT_BLE_DISCONNECTED:
+            s_ble_linked = false;
+            if (s_state == YBY_STATE_LINKED) {
+                transition_state(YBY_STATE_OFFLINE);
+            }
+            refresh_hud();
+            break;
+
+        case YBY_EVT_BLE_NOTIFICATION:
+            wake_to_active_session();
+            yby_ui_show_notification(evt->title, evt->text);
+            play_haptic_if_allowed(YBY_HAPTIC_ALERT, false);
+            break;
+
+        case YBY_EVT_BLE_CONFIRM_REQ:
+            /* Critical Rule #9: always require explicit user confirmation on screen */
+            wake_to_active_session();
+            yby_ui_show_confirmation(evt->id, evt->text);
+            play_haptic_if_allowed(YBY_HAPTIC_CONFIRM, true);
+            break;
+
+        case YBY_EVT_BLE_TIME_SYNC:
+            handle_time_sync(evt->text);
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void shell_task(void *arg)
+{
+    (void)arg;
+    yby_shell_event_t evt;
+    s_last_activity_ms = now_ms();
+    refresh_hud();
+
+    while (1) {
+        if (xQueueReceive(s_evt_queue, &evt, pdMS_TO_TICKS(1000)) == pdTRUE) {
+            process_event(&evt);
+        } else {
+            /* 1-second periodic housekeeping: clock, local alarms, screen/sleep timeout */
+            int64_t now = now_ms();
+            yby_rtc_time_t rtc = {0};
+            if (yby_hal_rtc_get_time(&rtc) == ESP_OK) {
+                char alarm_label[24] = {0};
+                if (yby_offline_eval_alarm(rtc.hour, rtc.minute, alarm_label, sizeof(alarm_label))) {
+                    wake_to_active_session();
+                    yby_ui_show_notification("ALARME", alarm_label);
+                    play_haptic_if_allowed(YBY_HAPTIC_ALERT, true);
+                    yby_offline_enqueue(YBY_OFFLINE_EVT_LOCAL_ALARM, alarm_label);
+                }
+            }
+
+            if ((s_state == YBY_STATE_AWAKE || s_state == YBY_STATE_LINKED ||
+                 s_state == YBY_STATE_OFFLINE) &&
+                (now - s_last_activity_ms) >= (int64_t)s_cfg.screen_timeout_ms) {
+                yby_ui_return_home();
+                transition_state(YBY_STATE_BODY);
+            } else if (s_state == YBY_STATE_BODY &&
+                       (now - s_last_activity_ms) >= (int64_t)s_cfg.sleep_timeout_ms) {
+                yby_offline_flush_nvs();
+                transition_state(YBY_STATE_SLEEP);
+            }
+
+            if (s_state != YBY_STATE_BODY && s_state != YBY_STATE_SLEEP) {
+                refresh_hud();
+            }
+        }
+    }
+}
+
+esp_err_t yby_shell_start(const yby_shell_config_t *cfg,
+                          const yby_hal_diag_report_t *boot_diag)
+{
+    if (cfg == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_shell_task != NULL) {
+        return ESP_OK;
+    }
+
+    s_cfg = *cfg;
+    if (boot_diag != NULL) {
+        s_boot_diag = *boot_diag;
+    }
+
+    uint32_t qlen = cfg->event_queue_len ? cfg->event_queue_len : 32;
+    s_evt_queue = xQueueCreate(qlen, sizeof(yby_shell_event_t));
+    if (s_evt_queue == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    /* Wire subsystem callbacks -> FreeRTOS event queue */
+    yby_sense_register_callback(sense_cb, NULL);
+    yby_power_register_callback(power_cb, NULL);
+    yby_ui_register_action_callback(ui_action_cb, NULL);
+
+    yby_power_start();
+    yby_sense_start();
+
+    yby_ble_callbacks_t ble_cbs = {
+        .on_connected = ble_on_connected,
+        .on_disconnected = ble_on_disconnected,
+        .on_notification = ble_on_notification,
+        .on_confirm_request = ble_on_confirm_req,
+        .on_time_sync = ble_on_time_sync,
+        .get_telemetry = format_telemetry_json,
+    };
+    esp_err_t ble_err = yby_ble_init(cfg->device_name, &ble_cbs, NULL);
+    if (ble_err != ESP_OK) {
+        ESP_LOGW(TAG, "BLE init degraded (%s); running offline-first", esp_err_to_name(ble_err));
+    }
+
+    BaseType_t ok = xTaskCreate(shell_task,
+                                "yby_shell",
+                                cfg->task_stack_bytes ? cfg->task_stack_bytes : 6144,
+                                NULL,
+                                cfg->task_priority ? cfg->task_priority : 5,
+                                &s_shell_task);
+    if (ok != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    ESP_LOGI(TAG, "Shell FSM started (state=%s, screen_timeout=%lums, sleep_timeout=%lums)",
+             yby_shell_state_str(s_state),
+             (unsigned long)s_cfg.screen_timeout_ms,
+             (unsigned long)s_cfg.sleep_timeout_ms);
+    return ESP_OK;
+}
+
+esp_err_t yby_shell_post_event(const yby_shell_event_t *evt, TickType_t timeout_ticks)
+{
+    if (s_evt_queue == NULL || evt == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return (xQueueSend(s_evt_queue, evt, timeout_ticks) == pdTRUE) ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+yby_state_t yby_shell_get_state(void)
+{
+    return s_state;
+}
+
+const char *yby_shell_state_str(yby_state_t state)
+{
+    switch (state) {
+        case YBY_STATE_BODY:    return "BODY";
+        case YBY_STATE_AWAKE:   return "AWAKE";
+        case YBY_STATE_LINKED:  return "LINKED";
+        case YBY_STATE_OFFLINE: return "OFFLINE";
+        case YBY_STATE_SLEEP:   return "SLEEP";
+        default:                return "UNKNOWN";
+    }
+}

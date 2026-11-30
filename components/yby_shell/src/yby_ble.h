@@ -1,0 +1,33 @@
+#ifndef YBY_BLE_H
+#define YBY_BLE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+#include "yby_offline.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    void (*on_connected)(void *ctx);
+    void (*on_disconnected)(void *ctx);
+    void (*on_notification)(const char *title, const char *body, void *ctx);
+    void (*on_confirm_request)(uint32_t req_id, const char *question, void *ctx);
+    void (*on_time_sync)(const char *iso_datetime, void *ctx);
+    void (*get_telemetry)(char *out_buf, size_t max_len, void *ctx);
+} yby_ble_callbacks_t;
+
+esp_err_t yby_ble_init(const char *device_name, const yby_ble_callbacks_t *cbs, void *ctx);
+bool yby_ble_is_connected(void);
+esp_err_t yby_ble_notify_telemetry(const char *payload);
+esp_err_t yby_ble_notify_confirm_reply(uint32_t req_id, bool approved);
+esp_err_t yby_ble_send_offline_event(const yby_offline_event_t *evt);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* YBY_BLE_H */

@@ -1,0 +1,373 @@
+#include "yby_ble.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "host/ble_hs.h"
+#include "host/util/util.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "os/os_mbuf.h"
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
+
+static const char *TAG = "yby_ble";
+
+/* Custom 128-bit UUIDs for YBY Watch GATT Service (BLE-first link with Xiaomi 12) */
+static const ble_uuid128_t s_svc_uuid =
+    BLE_UUID128_INIT(0x79, 0x62, 0x79, 0x00, 0x10, 0x00, 0x40, 0x00,
+                     0x80, 0x00, 0x59, 0x42, 0x59, 0x57, 0x00, 0x01);
+
+static const ble_uuid128_t s_chr_telemetry_uuid =
+    BLE_UUID128_INIT(0x79, 0x62, 0x79, 0x01, 0x10, 0x00, 0x40, 0x00,
+                     0x80, 0x00, 0x59, 0x42, 0x59, 0x57, 0x00, 0x01);
+
+static const ble_uuid128_t s_chr_notif_uuid =
+    BLE_UUID128_INIT(0x79, 0x62, 0x79, 0x02, 0x10, 0x00, 0x40, 0x00,
+                     0x80, 0x00, 0x59, 0x42, 0x59, 0x57, 0x00, 0x01);
+
+static const ble_uuid128_t s_chr_confirm_uuid =
+    BLE_UUID128_INIT(0x79, 0x62, 0x79, 0x03, 0x10, 0x00, 0x40, 0x00,
+                     0x80, 0x00, 0x59, 0x42, 0x59, 0x57, 0x00, 0x01);
+
+static const ble_uuid128_t s_chr_timesync_uuid =
+    BLE_UUID128_INIT(0x79, 0x62, 0x79, 0x04, 0x10, 0x00, 0x40, 0x00,
+                     0x80, 0x00, 0x59, 0x42, 0x59, 0x57, 0x00, 0x01);
+
+static yby_ble_callbacks_t s_cbs = {0};
+static void *s_cb_ctx = NULL;
+static char s_dev_name[24] = "YBY-Watch";
+static uint8_t s_own_addr_type = 0;
+static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static uint16_t s_telemetry_val_handle = 0;
+static uint16_t s_confirm_val_handle = 0;
+static char s_last_confirm_reply[40] = "NONE";
+static bool s_ble_started = false;
+
+static void start_advertising(void);
+
+static int copy_om_to_str(struct os_mbuf *om, char *dst, size_t dst_len)
+{
+    if (dst == NULL || dst_len == 0) {
+        return BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    uint16_t om_len = OS_MBUF_PKTLEN(om);
+    uint16_t to_copy = (om_len < (dst_len - 1U)) ? om_len : (uint16_t)(dst_len - 1U);
+    uint16_t copied = 0;
+    int rc = ble_hs_mbuf_to_flat(om, dst, to_copy, &copied);
+    if (rc != 0) {
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+    dst[copied] = '\0';
+    return 0;
+}
+
+static int gatt_access_telemetry(uint16_t conn_handle,
+                                 uint16_t attr_handle,
+                                 struct ble_gatt_access_ctxt *ctxt,
+                                 void *arg)
+{
+    (void)conn_handle;
+    (void)attr_handle;
+    (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        char buf[160] = "{\"status\":\"ok\"}";
+        if (s_cbs.get_telemetry != NULL) {
+            s_cbs.get_telemetry(buf, sizeof(buf), s_cb_ctx);
+        }
+        int rc = os_mbuf_append(ctxt->om, buf, strlen(buf));
+        return (rc == 0) ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+
+static int gatt_access_notif(uint16_t conn_handle,
+                             uint16_t attr_handle,
+                             struct ble_gatt_access_ctxt *ctxt,
+                             void *arg)
+{
+    (void)conn_handle;
+    (void)attr_handle;
+    (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        char raw[88] = {0};
+        int rc = copy_om_to_str(ctxt->om, raw, sizeof(raw));
+        if (rc != 0) {
+            return rc;
+        }
+        char *sep = strchr(raw, '|');
+        if (sep != NULL) {
+            *sep = '\0';
+            if (s_cbs.on_notification != NULL) {
+                s_cbs.on_notification(raw, sep + 1, s_cb_ctx);
+            }
+        } else if (s_cbs.on_notification != NULL) {
+            s_cbs.on_notification("YBY", raw, s_cb_ctx);
+        }
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+
+static int gatt_access_confirm(uint16_t conn_handle,
+                               uint16_t attr_handle,
+                               struct ble_gatt_access_ctxt *ctxt,
+                               void *arg)
+{
+    (void)conn_handle;
+    (void)attr_handle;
+    (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        int rc = os_mbuf_append(ctxt->om, s_last_confirm_reply, strlen(s_last_confirm_reply));
+        return (rc == 0) ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        char raw[80] = {0};
+        int rc = copy_om_to_str(ctxt->om, raw, sizeof(raw));
+        if (rc != 0) {
+            return rc;
+        }
+        uint32_t req_id = 1;
+        const char *question = raw;
+        char *colon = strchr(raw, ':');
+        if (colon != NULL) {
+            *colon = '\0';
+            req_id = (uint32_t)strtoul(raw, NULL, 10);
+            question = colon + 1;
+        }
+        if (s_cbs.on_confirm_request != NULL) {
+            s_cbs.on_confirm_request(req_id, question, s_cb_ctx);
+        }
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+
+static int gatt_access_timesync(uint16_t conn_handle,
+                                uint16_t attr_handle,
+                                struct ble_gatt_access_ctxt *ctxt,
+                                void *arg)
+{
+    (void)conn_handle;
+    (void)attr_handle;
+    (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        char raw[32] = {0};
+        int rc = copy_om_to_str(ctxt->om, raw, sizeof(raw));
+        if (rc != 0) {
+            return rc;
+        }
+        if (s_cbs.on_time_sync != NULL) {
+            s_cbs.on_time_sync(raw, s_cb_ctx);
+        }
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+
+static const struct ble_gatt_svc_def s_gatt_svcs[] = {
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = &s_svc_uuid.u,
+        .characteristics = (struct ble_gatt_chr_def[]) {
+            {
+                .uuid = &s_chr_telemetry_uuid.u,
+                .access_cb = gatt_access_telemetry,
+                .val_handle = &s_telemetry_val_handle,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+            },
+            {
+                .uuid = &s_chr_notif_uuid.u,
+                .access_cb = gatt_access_notif,
+                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
+            },
+            {
+                .uuid = &s_chr_confirm_uuid.u,
+                .access_cb = gatt_access_confirm,
+                .val_handle = &s_confirm_val_handle,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_NOTIFY,
+            },
+            {
+                .uuid = &s_chr_timesync_uuid.u,
+                .access_cb = gatt_access_timesync,
+                .flags = BLE_GATT_CHR_F_WRITE,
+            },
+            {0},
+        },
+    },
+    {0},
+};
+
+static int gap_event_cb(struct ble_gap_event *event, void *arg)
+{
+    (void)arg;
+    switch (event->type) {
+        case BLE_GAP_EVENT_CONNECT:
+            if (event->connect.status == 0) {
+                s_conn_handle = event->connect.conn_handle;
+                ESP_LOGI(TAG, "BLE linked (conn_handle=%u)", (unsigned)s_conn_handle);
+                if (s_cbs.on_connected != NULL) {
+                    s_cbs.on_connected(s_cb_ctx);
+                }
+            } else {
+                s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+                start_advertising();
+            }
+            break;
+
+        case BLE_GAP_EVENT_DISCONNECT:
+            ESP_LOGI(TAG, "BLE disconnected (reason=%d)", event->disconnect.reason);
+            s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            if (s_cbs.on_disconnected != NULL) {
+                s_cbs.on_disconnected(s_cb_ctx);
+            }
+            start_advertising();
+            break;
+
+        case BLE_GAP_EVENT_ADV_COMPLETE:
+            start_advertising();
+            break;
+
+        default:
+            break;
+    }
+    return 0;
+}
+
+static void start_advertising(void)
+{
+    struct ble_hs_adv_fields fields;
+    memset(&fields, 0, sizeof(fields));
+
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.name = (uint8_t *)s_dev_name;
+    fields.name_len = (uint8_t)strlen(s_dev_name);
+    fields.name_is_complete = 1;
+
+    int rc = ble_gap_adv_set_fields(&fields);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "ble_gap_adv_set_fields failed rc=%d", rc);
+        return;
+    }
+
+    struct ble_gap_adv_params adv_params;
+    memset(&adv_params, 0, sizeof(adv_params));
+    adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    /* Moderate advertising interval (~250 ms) to balance discovery and battery */
+    adv_params.itvl_min = 400;
+    adv_params.itvl_max = 480;
+
+    rc = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER, &adv_params, gap_event_cb, NULL);
+    if (rc != 0 && rc != BLE_HS_EALREADY) {
+        ESP_LOGW(TAG, "ble_gap_adv_start failed rc=%d", rc);
+    } else {
+        ESP_LOGI(TAG, "BLE advertising started as '%s'", s_dev_name);
+    }
+}
+
+static void ble_on_sync(void)
+{
+    int rc = ble_hs_id_infer_auto(0, &s_own_addr_type);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "ble_hs_id_infer_auto failed rc=%d", rc);
+        return;
+    }
+    start_advertising();
+}
+
+static void ble_on_reset(int reason)
+{
+    ESP_LOGW(TAG, "NimBLE host reset (reason=%d)", reason);
+}
+
+static void nimble_host_task(void *param)
+{
+    (void)param;
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+esp_err_t yby_ble_init(const char *device_name, const yby_ble_callbacks_t *cbs, void *ctx)
+{
+    if (s_ble_started) {
+        return ESP_OK;
+    }
+    if (device_name != NULL && device_name[0] != '\0') {
+        snprintf(s_dev_name, sizeof(s_dev_name), "%s", device_name);
+    }
+    if (cbs != NULL) {
+        s_cbs = *cbs;
+    }
+    s_cb_ctx = ctx;
+
+    esp_err_t err = nimble_port_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nimble_port_init failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    ble_hs_cfg.reset_cb = ble_on_reset;
+    ble_hs_cfg.sync_cb = ble_on_sync;
+
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+    ble_svc_gap_device_name_set(s_dev_name);
+
+    int rc = ble_gatts_count_cfg(s_gatt_svcs);
+    if (rc != 0) {
+        return ESP_FAIL;
+    }
+    rc = ble_gatts_add_svcs(s_gatt_svcs);
+    if (rc != 0) {
+        return ESP_FAIL;
+    }
+
+    nimble_port_freertos_init(nimble_host_task);
+    s_ble_started = true;
+    ESP_LOGI(TAG, "NimBLE BLE-first stack started (%s)", s_dev_name);
+    return ESP_OK;
+}
+
+bool yby_ble_is_connected(void)
+{
+    return (s_conn_handle != BLE_HS_CONN_HANDLE_NONE);
+}
+
+static esp_err_t send_notify(uint16_t val_handle, const char *payload)
+{
+    if (!yby_ble_is_connected() || payload == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(payload, strlen(payload));
+    if (om == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    int rc = ble_gatts_notify_custom(s_conn_handle, val_handle, om);
+    return (rc == 0) ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t yby_ble_notify_telemetry(const char *payload)
+{
+    return send_notify(s_telemetry_val_handle, payload);
+}
+
+esp_err_t yby_ble_notify_confirm_reply(uint32_t req_id, bool approved)
+{
+    snprintf(s_last_confirm_reply, sizeof(s_last_confirm_reply),
+             "%s:%lu", approved ? "APPROVED" : "REJECTED", (unsigned long)req_id);
+    return send_notify(s_confirm_val_handle, s_last_confirm_reply);
+}
+
+esp_err_t yby_ble_send_offline_event(const yby_offline_event_t *evt)
+{
+    if (evt == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char frame[112];
+    snprintf(frame, sizeof(frame), "{\"seq\":%lu,\"type\":%u,\"data\":\"%s\"}",
+             (unsigned long)evt->seq_id, (unsigned)evt->type, evt->payload);
+    return send_notify(s_telemetry_val_handle, frame);
+}

@@ -1,0 +1,19 @@
+idf_component_register(
+    SRCS
+        "src/yby_shell.c"
+        "src/yby_ble.c"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "src"
+    REQUIRES
+        yby_hal
+        yby_power
+        yby_sense
+        yby_ui
+        yby_offline
+        bt
+        nvs_flash
+        esp_timer
+        log
+)
