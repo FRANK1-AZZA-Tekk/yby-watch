@@ -19,6 +19,17 @@ static esp_err_t mock_tx_ok(const yby_offline_event_t *evt, void *ctx)
     return ESP_OK;
 }
 
+static esp_err_t mock_tx_fail_after_one(const yby_offline_event_t *evt, void *ctx)
+{
+    (void)evt;
+    uint32_t *counter = (uint32_t *)ctx;
+    if (counter != NULL && *counter == 0) {
+        (*counter)++;
+        return ESP_OK;
+    }
+    return ESP_FAIL;
+}
+
 TEST_CASE("yby_offline rejects invalid arguments and evaluates deterministic alarm", "[yby_offline]")
 {
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, yby_offline_init(NULL));
@@ -74,9 +85,18 @@ TEST_CASE("yby_offline queue tracks explicit drops and recovers via sync drain",
     yby_offline_sync_drain(mock_tx_fail, NULL, &sent);
     TEST_ASSERT_EQUAL_UINT32(0, sent);
 
-    /* Successful TX drains all events cleanly */
+    /* Partial TX commits popped item once and preserves remaining events */
     ok_cnt = 0;
-    yby_offline_sync_drain(mock_tx_ok, &ok_cnt, &sent);
-    TEST_ASSERT_EQUAL_UINT32(3, sent);
-    TEST_ASSERT_EQUAL_UINT32(3, ok_cnt);
+    sent = 0;
+    TEST_ASSERT_EQUAL(ESP_FAIL, yby_offline_sync_drain(mock_tx_fail_after_one, &ok_cnt, &sent));
+    TEST_ASSERT_EQUAL_UINT32(1, sent);
+    TEST_ASSERT_EQUAL(ESP_OK, yby_offline_get_stats(&after_full));
+    TEST_ASSERT_EQUAL_UINT16(2, after_full.count);
+
+    /* Successful TX drains remaining events cleanly and flush is safe no-op */
+    ok_cnt = 0;
+    TEST_ASSERT_EQUAL(ESP_OK, yby_offline_sync_drain(mock_tx_ok, &ok_cnt, &sent));
+    TEST_ASSERT_EQUAL_UINT32(2, sent);
+    TEST_ASSERT_EQUAL_UINT32(2, ok_cnt);
+    TEST_ASSERT_EQUAL(ESP_OK, yby_offline_flush_nvs());
 }

@@ -33,6 +33,7 @@ static yby_offline_event_t s_ring[YBY_OFFLINE_MAX_HARD_CAP];
 static yby_offline_drop_policy_t s_policy = YBY_OFFLINE_DROP_OLDEST;
 static nvs_handle_t s_nvs = 0;
 static bool s_nvs_open = false;
+static bool s_dirty = false;
 static SemaphoreHandle_t s_lock = NULL;
 static bool s_initialized = false;
 
@@ -42,6 +43,7 @@ static int32_t s_last_alarm_day_min = -1;
 static esp_err_t persist_locked(void)
 {
     if (!s_nvs_open) {
+        s_dirty = false;
         return ESP_OK;
     }
     esp_err_t err = nvs_set_blob(s_nvs, NVS_KEY_META, &s_meta, sizeof(s_meta));
@@ -52,7 +54,9 @@ static esp_err_t persist_locked(void)
     if (err == ESP_OK) {
         err = nvs_commit(s_nvs);
     }
-    if (err != ESP_OK) {
+    if (err == ESP_OK) {
+        s_dirty = false;
+    } else {
         ESP_LOGW(TAG, "NVS persist failed (%s)", esp_err_to_name(err));
     }
     return err;
@@ -119,7 +123,10 @@ esp_err_t yby_offline_init(const yby_offline_config_t *cfg)
         s_meta.capacity = cap;
         s_meta.dropped_count = 0;
         s_meta.next_seq_id = 1;
+        s_dirty = true;
         persist_locked();
+    } else {
+        s_dirty = false;
     }
 
     s_initialized = true;
@@ -145,6 +152,7 @@ esp_err_t yby_offline_enqueue(yby_offline_evt_type_t type, const char *payload)
     if (s_meta.count >= s_meta.capacity) {
         if (s_policy == YBY_OFFLINE_REJECT_NEW) {
             s_meta.dropped_count++;
+            s_dirty = true;
             uint32_t dropped_now = s_meta.dropped_count;
             ESP_LOGW(TAG, "Offline queue full (%u/%u): REJECT_NEW (total dropped=%lu)",
                      (unsigned)s_meta.count, (unsigned)s_meta.capacity,
@@ -176,6 +184,7 @@ esp_err_t yby_offline_enqueue(yby_offline_evt_type_t type, const char *payload)
         snprintf(slot->payload, sizeof(slot->payload), "%s", payload);
     }
     s_meta.count++;
+    s_dirty = true;
     uint16_t cur_count = s_meta.count;
 
     esp_err_t err = persist_locked();
@@ -201,6 +210,24 @@ esp_err_t yby_offline_peek(yby_offline_event_t *out_evt)
     return ESP_OK;
 }
 
+static esp_err_t ack_pop_ram_locked(uint32_t expected_seq_id, uint16_t *out_count)
+{
+    if (s_meta.count == 0) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (s_ring[s_meta.head].seq_id != expected_seq_id) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    s_meta.head = (uint16_t)((s_meta.head + 1U) % s_meta.capacity);
+    s_meta.count--;
+    s_dirty = true;
+    if (out_count != NULL) {
+        *out_count = s_meta.count;
+    }
+    return ESP_OK;
+}
+
 esp_err_t yby_offline_ack_pop(uint32_t expected_seq_id)
 {
     if (!s_initialized) {
@@ -209,18 +236,13 @@ esp_err_t yby_offline_ack_pop(uint32_t expected_seq_id)
     if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(200)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
-    if (s_meta.count == 0) {
+    uint16_t cur_count = 0;
+    esp_err_t pop_err = ack_pop_ram_locked(expected_seq_id, &cur_count);
+    if (pop_err != ESP_OK) {
         xSemaphoreGive(s_lock);
-        return ESP_ERR_NOT_FOUND;
-    }
-    if (s_ring[s_meta.head].seq_id != expected_seq_id) {
-        xSemaphoreGive(s_lock);
-        return ESP_ERR_INVALID_STATE;
+        return pop_err;
     }
 
-    s_meta.head = (uint16_t)((s_meta.head + 1U) % s_meta.capacity);
-    s_meta.count--;
-    uint16_t cur_count = s_meta.count;
     esp_err_t err = persist_locked();
     xSemaphoreGive(s_lock);
     yby_telemetry_metric_uint("offline_queue_count", cur_count, NULL);
@@ -233,6 +255,8 @@ esp_err_t yby_offline_sync_drain(yby_offline_sync_tx_fn_t tx_fn, void *ctx, size
         return ESP_ERR_INVALID_ARG;
     }
     size_t sent = 0;
+    uint16_t cur_count = 0;
+    esp_err_t final_err = ESP_OK;
     yby_offline_event_t evt = {0};
 
     while (yby_offline_peek(&evt) == ESP_OK) {
@@ -240,22 +264,42 @@ esp_err_t yby_offline_sync_drain(yby_offline_sync_tx_fn_t tx_fn, void *ctx, size
         if (tx_err != ESP_OK) {
             ESP_LOGW(TAG, "Offline sync paused at seq=%lu (%s)",
                      (unsigned long)evt.seq_id, esp_err_to_name(tx_err));
-            if (out_sent != NULL) {
-                *out_sent = sent;
-            }
-            return tx_err;
+            final_err = tx_err;
+            break;
         }
-        yby_offline_ack_pop(evt.seq_id);
+        /* Pop in RAM during drain and commit NVS once in batch when drain finishes/pauses */
+        if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(200)) == pdTRUE) {
+            esp_err_t pop_err = ack_pop_ram_locked(evt.seq_id, &cur_count);
+            xSemaphoreGive(s_lock);
+            if (pop_err != ESP_OK) {
+                final_err = pop_err;
+                break;
+            }
+        } else {
+            final_err = ESP_ERR_TIMEOUT;
+            break;
+        }
         sent++;
+    }
+
+    if (sent > 0) {
+        if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(200)) == pdTRUE) {
+            if (s_dirty) {
+                (void)persist_locked();
+            }
+            cur_count = s_meta.count;
+            xSemaphoreGive(s_lock);
+        }
+        yby_telemetry_metric_uint("offline_queue_count", cur_count, NULL);
+        if (final_err == ESP_OK) {
+            ESP_LOGI(TAG, "Offline queue synced %u event(s) cleanly", (unsigned)sent);
+        }
     }
 
     if (out_sent != NULL) {
         *out_sent = sent;
     }
-    if (sent > 0) {
-        ESP_LOGI(TAG, "Offline queue synced %u event(s) cleanly", (unsigned)sent);
-    }
-    return ESP_OK;
+    return final_err;
 }
 
 esp_err_t yby_offline_get_stats(yby_offline_stats_t *out_stats)
@@ -282,7 +326,10 @@ esp_err_t yby_offline_flush_nvs(void)
     if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(200)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
-    esp_err_t err = persist_locked();
+    esp_err_t err = ESP_OK;
+    if (s_dirty) {
+        err = persist_locked();
+    }
     xSemaphoreGive(s_lock);
     return err;
 }
