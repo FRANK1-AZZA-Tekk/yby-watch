@@ -1,0 +1,16 @@
+idf_component_register(
+    SRCS
+        "yby_main.c"
+        "yby_boot.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        nvs_flash
+        esp_timer
+        yby_hal
+        yby_power
+        yby_sense
+        yby_ui
+        yby_shell
+        yby_offline
+)

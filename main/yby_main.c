@@ -1,0 +1,96 @@
+#include "yby_config.h"
+#include "yby_hal.h"
+#include "yby_offline.h"
+#include "yby_power.h"
+#include "yby_sense.h"
+#include "yby_shell.h"
+#include "yby_ui.h"
+
+#include "esp_err.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static const char *TAG = "yby_main";
+
+esp_err_t yby_boot_sequence(yby_hal_diag_report_t *out_report);
+
+void app_main(void)
+{
+    yby_hal_diag_report_t diag_report = {0};
+
+    esp_err_t err = yby_boot_sequence(&diag_report);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Boot sequence failed (%s). Entering safe idle loop.",
+                 esp_err_to_name(err));
+        while (1) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
+
+    yby_offline_config_t offline_cfg = {
+        .partition_name = "offline",
+        .namespace_name = "yby_q",
+        .max_events = YBY_OFFLINE_QUEUE_CAPACITY,
+        .drop_policy = YBY_OFFLINE_DROP_OLDEST,
+    };
+    err = yby_offline_init(&offline_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Offline store degraded (%s)", esp_err_to_name(err));
+    }
+
+    yby_power_config_t power_cfg = {
+        .poll_interval_ms = YBY_POWER_POLL_MS,
+        .task_priority = YBY_TASK_PRIO_POWER,
+        .task_stack_bytes = YBY_TASK_STACK_POWER,
+        .charge_limit_ma = YBY_PMU_CHARGE_CURRENT_MA,
+        .keep_lora_off = (YBY_POLICY_LORA_ENABLED == 0),
+        .keep_gnss_off = (YBY_POLICY_GNSS_ENABLED == 0),
+        .keep_wifi_off = (YBY_POLICY_WIFI_ENABLED == 0),
+    };
+    err = yby_power_init(&power_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Power service init degraded (%s)", esp_err_to_name(err));
+    }
+
+    yby_sense_config_t sense_cfg = {
+        .debounce_ms = YBY_GESTURE_DEBOUNCE_MS,
+        .inactivity_ms = YBY_INACTIVITY_THRESHOLD_MS,
+        .sleep_detect_ms = YBY_SLEEP_DETECTION_MS,
+        .task_priority = YBY_TASK_PRIO_SENSE,
+        .task_stack_bytes = YBY_TASK_STACK_SENSE,
+        .enable_raise_to_wake = true,
+        .enable_wrist_twist = true,
+        .enable_double_tap = true,
+    };
+    err = yby_sense_init(&sense_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Sense service init degraded (%s)", esp_err_to_name(err));
+    }
+
+    yby_ui_config_t ui_cfg = {
+        .default_brightness_pct = YBY_DEFAULT_BRIGHTNESS_PCT,
+        .task_priority = YBY_TASK_PRIO_UI,
+        .task_stack_bytes = YBY_TASK_STACK_UI,
+    };
+    err = yby_ui_init(&ui_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "UI service init degraded (%s)", esp_err_to_name(err));
+    }
+
+    yby_shell_config_t shell_cfg = {
+        .device_name = YBY_BLE_DEVICE_NAME,
+        .event_queue_len = YBY_SHELL_EVENT_QUEUE_LEN,
+        .screen_timeout_ms = YBY_SCREEN_TIMEOUT_MS,
+        .sleep_timeout_ms = YBY_SLEEP_TIMEOUT_MS,
+        .task_priority = YBY_TASK_PRIO_SHELL,
+        .task_stack_bytes = YBY_TASK_STACK_SHELL,
+        .require_mcp_confirm = (YBY_POLICY_REQUIRE_MCP_CONFIRM != 0),
+    };
+    err = yby_shell_start(&shell_cfg, &diag_report);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Shell start failed (%s)", esp_err_to_name(err));
+    }
+
+    ESP_LOGI(TAG, "YBY Watch Core v%s running (BLE-first, offline-first)", YBY_FW_VERSION);
+}

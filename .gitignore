@@ -31,4 +31,5 @@ Thumbs.db
 *.log
 *.pcap
 *.csv
+!partitions.csv
 !docs/*.csv
