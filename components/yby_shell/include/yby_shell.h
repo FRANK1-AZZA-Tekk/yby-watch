@@ -32,6 +32,8 @@ typedef enum {
     YBY_EVT_BLE_NOTIFICATION,
     YBY_EVT_BLE_CONFIRM_REQ,
     YBY_EVT_BLE_TIME_SYNC,
+    YBY_EVT_BLE_TEST_CMD,
+    YBY_EVT_BLE_OFFLINE_DRAIN,
 } yby_shell_evt_type_t;
 
 typedef struct {

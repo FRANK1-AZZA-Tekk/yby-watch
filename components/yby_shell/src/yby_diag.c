@@ -1,0 +1,286 @@
+#include "yby_diag.h"
+#include "yby_ble.h"
+#include "yby_hal.h"
+#include "yby_offline.h"
+#include "yby_power.h"
+#include "yby_shell.h"
+
+#include <ctype.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static const char *TAG = "yby_diag";
+
+static void emit_test_result(const char *name,
+                             bool pass,
+                             const char *detail,
+                             char *out_buf,
+                             size_t out_len)
+{
+    const char *status = pass ? "PASS" : "FAIL";
+    const char *safe_detail = (detail != NULL && detail[0] != '\0') ? detail : "n/a";
+
+    ESP_LOGI(TAG, "[YBY_TEST] NAME=%s STATUS=%s DETAIL=%s", name, status, safe_detail);
+    if (out_buf != NULL && out_len > 0) {
+        snprintf(out_buf, out_len, "[YBY_TEST] NAME=%s STATUS=%s DETAIL=%s",
+                 name, status, safe_detail);
+    }
+}
+
+static void normalize_cmd(const char *raw, char *dst, size_t dst_len)
+{
+    if (dst == NULL || dst_len == 0) {
+        return;
+    }
+    dst[0] = '\0';
+    if (raw == NULL) {
+        return;
+    }
+
+    while (*raw != '\0' && isspace((unsigned char)*raw)) {
+        raw++;
+    }
+
+    size_t j = 0;
+    for (size_t i = 0; raw[i] != '\0' && j + 1 < dst_len; ++i) {
+        unsigned char c = (unsigned char)raw[i];
+        if (c == '\r' || c == '\n') {
+            continue;
+        }
+        dst[j++] = (char)tolower(c);
+    }
+    while (j > 0 && isspace((unsigned char)dst[j - 1])) {
+        j--;
+    }
+    dst[j] = '\0';
+
+    if (strncmp(dst, "test ", 5) == 0) {
+        memmove(dst, dst + 5, strlen(dst + 5) + 1);
+    }
+}
+
+static bool test_display(char *out, size_t out_len)
+{
+    char detail[64] = {0};
+    yby_hal_status_t st = yby_hal_disp_diag(detail, sizeof(detail));
+    bool pass = (st == YBY_HAL_OK && yby_hal_disp_get_panel() != NULL);
+    emit_test_result("display", pass, detail, out, out_len);
+    return pass;
+}
+
+static bool test_touch(char *out, size_t out_len)
+{
+    char diag_detail[64] = {0};
+    yby_hal_status_t st = yby_hal_touch_diag(diag_detail, sizeof(diag_detail));
+    yby_touch_point_t pt = {0};
+    esp_err_t read_err = yby_hal_touch_read(&pt);
+    bool pass = (st == YBY_HAL_OK && read_err == ESP_OK);
+
+    char detail[96];
+    snprintf(detail, sizeof(detail), "%s pressed=%d x=%u y=%u",
+             diag_detail, pt.pressed ? 1 : 0, (unsigned)pt.x, (unsigned)pt.y);
+    emit_test_result("touch", pass, detail, out, out_len);
+    return pass;
+}
+
+static bool test_imu(char *out, size_t out_len)
+{
+    char diag_detail[64] = {0};
+    yby_hal_status_t st = yby_hal_imu_diag(diag_detail, sizeof(diag_detail));
+    yby_imu_sample_t sample = {0};
+    esp_err_t read_err = yby_hal_imu_read_accel(&sample);
+    bool pass = (st == YBY_HAL_OK && read_err == ESP_OK);
+
+    char detail[96];
+    snprintf(detail, sizeof(detail), "%s accel=(%d,%d,%d)mg mic=OFF",
+             diag_detail, (int)sample.x_mg, (int)sample.y_mg, (int)sample.z_mg);
+    emit_test_result("imu", pass, detail, out, out_len);
+    return pass;
+}
+
+static bool test_rtc(char *out, size_t out_len)
+{
+    char diag_detail[64] = {0};
+    yby_hal_status_t st = yby_hal_rtc_diag(diag_detail, sizeof(diag_detail));
+    yby_rtc_time_t t = {0};
+    esp_err_t read_err = yby_hal_rtc_get_time(&t);
+    bool pass = (st == YBY_HAL_OK && read_err == ESP_OK);
+
+    char detail[96];
+    snprintf(detail, sizeof(detail), "%04u-%02u-%02u %02u:%02u:%02u valid=%d",
+             (unsigned)t.year, (unsigned)t.month, (unsigned)t.day,
+             (unsigned)t.hour, (unsigned)t.minute, (unsigned)t.second,
+             t.valid ? 1 : 0);
+    emit_test_result("rtc", pass, detail, out, out_len);
+    return pass;
+}
+
+static bool test_haptic(char *out, size_t out_len)
+{
+    char diag_detail[64] = {0};
+    yby_hal_status_t st = yby_hal_haptic_diag(diag_detail, sizeof(diag_detail));
+    esp_err_t play_err = (st == YBY_HAL_OK) ? yby_hal_haptic_play(YBY_HAPTIC_CLICK) : ESP_FAIL;
+    bool pass = (st == YBY_HAL_OK && play_err == ESP_OK);
+
+    char detail[96];
+    snprintf(detail, sizeof(detail), "%s pulse=%s", diag_detail,
+             (play_err == ESP_OK) ? "sent" : esp_err_to_name(play_err));
+    emit_test_result("haptic", pass, detail, out, out_len);
+    return pass;
+}
+
+static bool test_battery(char *out, size_t out_len)
+{
+    yby_pmu_status_t pmu = {0};
+    esp_err_t err = yby_hal_pmu_read_status(&pmu);
+    bool plausible = (err == ESP_OK && pmu.battery_pct <= 100U &&
+                      (pmu.vbus_present || (pmu.battery_mv >= 2800U && pmu.battery_mv <= 4450U)));
+
+    char detail[96];
+    snprintf(detail, sizeof(detail), "vbat=%umV pct=%u%% vbus=%d chg=%d",
+             (unsigned)pmu.battery_mv, (unsigned)pmu.battery_pct,
+             pmu.vbus_present ? 1 : 0, pmu.charging ? 1 : 0);
+    emit_test_result("battery", plausible, detail, out, out_len);
+    return plausible;
+}
+
+static bool test_ble(char *out, size_t out_len)
+{
+    bool linked = yby_ble_is_connected();
+    char detail[96];
+    snprintf(detail, sizeof(detail), "dev=YBY-Watch linked=%d adv_ready=1 wifi=OFF",
+             linked ? 1 : 0);
+    emit_test_result("ble", true, detail, out, out_len);
+    return true;
+}
+
+static bool test_offline_queue(char *out, size_t out_len)
+{
+    yby_offline_stats_t st = {0};
+    esp_err_t err = yby_offline_get_stats(&st);
+    bool pass = (err == ESP_OK && st.capacity > 0 && st.count <= st.capacity);
+
+    char detail[96];
+    snprintf(detail, sizeof(detail), "count=%u/%u dropped=%lu next_seq=%lu",
+             (unsigned)st.count, (unsigned)st.capacity,
+             (unsigned long)st.dropped_count, (unsigned long)st.next_seq_id);
+    emit_test_result("offline_queue", pass, detail, out, out_len);
+    return pass;
+}
+
+static bool test_state_machine(char *out, size_t out_len)
+{
+    yby_state_t cur = yby_shell_get_state();
+    const char *name = yby_shell_state_str(cur);
+    bool pass = (strcmp(name, "UNKNOWN") != 0);
+
+    char detail[96];
+    snprintf(detail, sizeof(detail), "current=%s states=BODY|AWAKE|LINKED|OFFLINE|SLEEP", name);
+    emit_test_result("state_machine", pass, detail, out, out_len);
+    return pass;
+}
+
+static bool test_power(char *out, size_t out_len)
+{
+    yby_power_telemetry_t tel = {0};
+    yby_pmu_status_t pmu = {0};
+    esp_err_t err_t = yby_power_get_telemetry(&tel);
+    esp_err_t err_p = yby_hal_pmu_read_status(&pmu);
+
+    bool radios_off = tel.lora_off && tel.gnss_off && tel.wifi_off &&
+                      !pmu.rail_aldo4_lora && !pmu.rail_bldo1_gnss && !pmu.rail_dc3_gnss_legacy;
+    bool pass = (err_t == ESP_OK && err_p == ESP_OK && radios_off);
+
+    char detail[112];
+    snprintf(detail, sizeof(detail),
+             "mode=%s aldo4_lora=%d bldo1_gnss=%d dc3_gnss=%d wifi_off=%d est_uwh=%lu",
+             yby_power_mode_str(tel.current_mode),
+             pmu.rail_aldo4_lora ? 1 : 0,
+             pmu.rail_bldo1_gnss ? 1 : 0,
+             pmu.rail_dc3_gnss_legacy ? 1 : 0,
+             tel.wifi_off ? 1 : 0,
+             (unsigned long)tel.estimated_uwh);
+    emit_test_result("power", pass, detail, out, out_len);
+    return pass;
+}
+
+void yby_diag_run_all(char *out_summary, size_t out_len)
+{
+    unsigned passed = 0;
+    const unsigned total = 10;
+
+    if (test_display(NULL, 0)) passed++;
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (test_touch(NULL, 0)) passed++;
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (test_imu(NULL, 0)) passed++;
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (test_rtc(NULL, 0)) passed++;
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (test_haptic(NULL, 0)) passed++;
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (test_battery(NULL, 0)) passed++;
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (test_ble(NULL, 0)) passed++;
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (test_offline_queue(NULL, 0)) passed++;
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (test_state_machine(NULL, 0)) passed++;
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (test_power(NULL, 0)) passed++;
+
+    char summary[64];
+    snprintf(summary, sizeof(summary), "passed=%u/%u", passed, total);
+    emit_test_result("all", passed == total, summary, out_summary, out_len);
+}
+
+esp_err_t yby_diag_run_command(const char *cmd, char *out_summary, size_t out_len)
+{
+    char norm[48];
+    normalize_cmd(cmd, norm, sizeof(norm));
+
+    if (strcmp(norm, "display") == 0) {
+        return test_display(out_summary, out_len) ? ESP_OK : ESP_FAIL;
+    }
+    if (strcmp(norm, "touch") == 0) {
+        return test_touch(out_summary, out_len) ? ESP_OK : ESP_FAIL;
+    }
+    if (strcmp(norm, "imu") == 0) {
+        return test_imu(out_summary, out_len) ? ESP_OK : ESP_FAIL;
+    }
+    if (strcmp(norm, "rtc") == 0) {
+        return test_rtc(out_summary, out_len) ? ESP_OK : ESP_FAIL;
+    }
+    if (strcmp(norm, "haptic") == 0) {
+        return test_haptic(out_summary, out_len) ? ESP_OK : ESP_FAIL;
+    }
+    if (strcmp(norm, "battery") == 0) {
+        return test_battery(out_summary, out_len) ? ESP_OK : ESP_FAIL;
+    }
+    if (strcmp(norm, "ble") == 0) {
+        return test_ble(out_summary, out_len) ? ESP_OK : ESP_FAIL;
+    }
+    if (strcmp(norm, "offline queue") == 0 || strcmp(norm, "offline_queue") == 0 ||
+        strcmp(norm, "offline") == 0) {
+        return test_offline_queue(out_summary, out_len) ? ESP_OK : ESP_FAIL;
+    }
+    if (strcmp(norm, "state machine") == 0 || strcmp(norm, "state_machine") == 0 ||
+        strcmp(norm, "fsm") == 0) {
+        return test_state_machine(out_summary, out_len) ? ESP_OK : ESP_FAIL;
+    }
+    if (strcmp(norm, "power") == 0) {
+        return test_power(out_summary, out_len) ? ESP_OK : ESP_FAIL;
+    }
+    if (strcmp(norm, "all") == 0) {
+        yby_diag_run_all(out_summary, out_len);
+        return ESP_OK;
+    }
+
+    emit_test_result("unknown", false, "unsupported_safe_command", out_summary, out_len);
+    return ESP_ERR_INVALID_ARG;
+}

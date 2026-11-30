@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "src/yby_shell.c"
         "src/yby_ble.c"
+        "src/yby_diag.c"
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS
