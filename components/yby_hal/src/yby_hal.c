@@ -67,12 +67,12 @@ void yby_hal_run_diagnostics(yby_hal_diag_report_t *report)
     }
     memset(report, 0, sizeof(*report));
     add_diag(report, "PMU_AXP2101", yby_hal_pmu_diag);
-    add_diag(report, "DISP_ST7789", yby_hal_disp_diag);
+    add_diag(report, "DISPLAY_ST7789", yby_hal_disp_diag);
     add_diag(report, "TOUCH_FT6336", yby_hal_touch_diag);
     add_diag(report, "IMU_BMA423", yby_hal_imu_diag);
     add_diag(report, "RTC_PCF8563", yby_hal_rtc_diag);
-    add_diag(report, "HAPTIC_DRV26", yby_hal_haptic_diag);
-    add_diag(report, "AUDIO_MAX98", yby_hal_audio_diag);
+    add_diag(report, "HAPTIC_DRV2605", yby_hal_haptic_diag);
+    add_diag(report, "AUDIO_MAX98357", yby_hal_audio_diag);
     add_diag(report, "MIC_PDM", yby_hal_mic_diag);
     add_diag(report, "GNSS_M10Q", yby_hal_gnss_diag);
     add_diag(report, "LORA_SX1262", yby_hal_lora_diag);

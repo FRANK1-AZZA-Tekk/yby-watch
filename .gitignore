@@ -33,3 +33,4 @@ Thumbs.db
 *.csv
 !partitions.csv
 !docs/*.csv
+test/results/*.json
