@@ -4,13 +4,18 @@
 #include "yby_ui.h"
 #include "yby_ui_theme.h"
 #include "yby_ui_dotmatrix.h"
+#include "yby_ui_components.h"
 #include "lvgl.h"
 
 /* Overlay lifecycle managed by yby_ui_hud.c (max 1 active overlay in RAM) */
 lv_obj_t *yby_ui_begin_overlay(yby_ui_screen_t screen);
 void yby_ui_clear_overlay(void);
+void yby_ui_clear_overlay_async(void);
 void yby_ui_set_active_screen(yby_ui_screen_t screen);
 void yby_ui_dispatch_action(yby_ui_action_t action, uint32_t request_id);
+
+/* Hook called whenever the active overlay is replaced or cleared */
+void yby_ui_screens_on_overlay_cleared(void);
 
 /* Core screens (1-3) in yby_ui_hud.c */
 void yby_ui_hud_build(lv_obj_t *parent);

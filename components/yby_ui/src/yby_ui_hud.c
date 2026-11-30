@@ -14,15 +14,12 @@
 static lv_obj_t *s_root = NULL;
 static lv_obj_t *s_active_overlay = NULL;
 
-/* Home screen widgets */
-static lv_obj_t *s_lbl_brand = NULL;
-static lv_obj_t *s_lbl_ble = NULL;
-static lv_obj_t *s_lbl_bat = NULL;
-static lv_obj_t *s_clock_obj = NULL;
-static yby_dotmatrix_state_t s_clock_dm;
+/* Home screen modular components (updated in-place, zero heap churn) */
+static yby_ui_comp_status_bar_t s_status_bar;
+static yby_ui_comp_clock_t s_clock;
 static lv_obj_t *s_lbl_fsm = NULL;
-static lv_obj_t *s_btn_silent = NULL;
-static lv_obj_t *s_lbl_silent = NULL;
+static yby_ui_comp_offline_banner_t s_offline_banner;
+static yby_ui_comp_action_row_t s_home_actions;
 
 /* Boot screen dot-matrix logo state */
 static yby_dotmatrix_state_t s_boot_logo_dm;
@@ -48,12 +45,13 @@ static void on_open_diag_clicked(lv_event_t *e)
 static void on_return_home_clicked(lv_event_t *e)
 {
     (void)e;
-    yby_ui_clear_overlay();
+    yby_ui_clear_overlay_async();
     yby_ui_dispatch_action(YBY_UI_ACTION_RETURN_HOME, 0);
 }
 
 lv_obj_t *yby_ui_begin_overlay(yby_ui_screen_t screen)
 {
+    yby_ui_screens_on_overlay_cleared();
     if (s_active_overlay != NULL) {
         lv_obj_delete(s_active_overlay);
         s_active_overlay = NULL;
@@ -69,9 +67,23 @@ lv_obj_t *yby_ui_begin_overlay(yby_ui_screen_t screen)
 
 void yby_ui_clear_overlay(void)
 {
+    yby_ui_screens_on_overlay_cleared();
     if (s_active_overlay != NULL) {
         lv_obj_delete(s_active_overlay);
         s_active_overlay = NULL;
+    }
+    yby_ui_set_active_screen(YBY_UI_SCREEN_HOME);
+}
+
+void yby_ui_clear_overlay_async(void)
+{
+    yby_ui_screens_on_overlay_cleared();
+    if (s_active_overlay != NULL) {
+        lv_obj_t *old = s_active_overlay;
+        s_active_overlay = NULL;
+        lv_obj_set_hidden(old, true);
+        lv_obj_set_clickable(old, false);
+        lv_obj_delete_async(old);
     }
     yby_ui_set_active_screen(YBY_UI_SCREEN_HOME);
 }
@@ -82,38 +94,33 @@ void yby_ui_hud_build(lv_obj_t *parent)
     s_root = parent;
     yby_ui_style_screen(parent);
 
-    /* Top minimalist status bar (metadata mono) */
-    s_lbl_brand = yby_ui_create_mono_label(parent, "YBY", YBY_HEX_FG);
-    lv_obj_align(s_lbl_brand, LV_ALIGN_TOP_LEFT, 10, 10);
+    /* Component 1: YBY Status Bar (brand + Connection Indicator + Battery Meter) */
+    yby_ui_comp_status_bar_create(parent, &s_status_bar);
 
-    s_lbl_ble = yby_ui_create_mono_label(parent, "BLE:ADV", YBY_HEX_MUTED);
-    lv_obj_align(s_lbl_ble, LV_ALIGN_TOP_MID, 0, 10);
+    /* Component 2: YBY Clock (large dot-matrix HH:MM) */
+    yby_ui_comp_clock_create(parent, 40, &s_clock);
 
-    s_lbl_bat = yby_ui_create_mono_label(parent, "--%", YBY_HEX_FG);
-    lv_obj_align(s_lbl_bat, LV_ALIGN_TOP_RIGHT, -10, 10);
-
-    yby_ui_create_divider(parent, 28);
-
-    /* Large dot-matrix HH:MM clock */
-    s_clock_obj = yby_ui_dotmatrix_create(parent, &s_clock_dm, "00:00",
-                                          6, 2, 7, YBY_HEX_FG, true);
-    lv_obj_set_size(s_clock_obj, 224, 64);
-    lv_obj_align(s_clock_obj, LV_ALIGN_TOP_MID, 0, 48);
-
-    /* FSM state / queue mono indicator */
+    /* FSM mono status label (visible when online with empty NVS queue) */
     s_lbl_fsm = yby_ui_create_mono_label(parent, "AWAKE", YBY_HEX_MUTED);
-    lv_obj_align(s_lbl_fsm, LV_ALIGN_TOP_MID, 0, 128);
+    lv_obj_align(s_lbl_fsm, LV_ALIGN_TOP_MID, 0, 120);
 
-    yby_ui_create_divider(parent, 152);
+    /* Component 9: YBY Offline Banner (shown when offline or NVS queue > 0) */
+    yby_ui_comp_offline_banner_create(parent, 114, "OFFLINE", &s_offline_banner);
+    yby_ui_comp_offline_banner_set(&s_offline_banner, false, NULL);
 
-    /* Bottom action buttons: STATUS & SILENCIAR (>= 44px touch targets) */
-    lv_obj_t *btn_status = yby_ui_create_button(parent, "STATUS", 108, 52, YBY_BTN_PRIMARY,
-                                                on_status_clicked, NULL, NULL);
-    lv_obj_align(btn_status, LV_ALIGN_BOTTOM_LEFT, 8, -14);
-
-    s_btn_silent = yby_ui_create_button(parent, "SILENCIAR", 108, 52, YBY_BTN_SECONDARY,
-                                        on_silent_clicked, NULL, &s_lbl_silent);
-    lv_obj_align(s_btn_silent, LV_ALIGN_BOTTOM_RIGHT, -8, -14);
+    /* Component 12: YBY Action Row (STATUS & SILENCIAR, >= 52 px touch targets) */
+    yby_ui_comp_action_row_pair(parent,
+                                YBY_UI_DIVIDER_HOME_BOT_Y,
+                                YBY_UI_HOME_ACTION_H,
+                                YBY_UI_HOME_ACTION_BOT_Y,
+                                YBY_UI_ACTION_PAIR_W,
+                                "STATUS",
+                                YBY_BTN_PRIMARY,
+                                on_status_clicked,
+                                "SILENCIAR",
+                                YBY_BTN_SECONDARY,
+                                on_silent_clicked,
+                                &s_home_actions);
 
     yby_ui_set_active_screen(YBY_UI_SCREEN_HOME);
 }
@@ -124,47 +131,49 @@ void yby_ui_hud_apply_state(const yby_ui_hud_state_t *state)
         return;
     }
 
-    char buf[48];
-    snprintf(buf, sizeof(buf), "%02u:%02u", state->hour % 24U, state->minute % 60U);
-    yby_ui_dotmatrix_set_text(s_clock_obj, &s_clock_dm, buf);
+    yby_ui_comp_status_bar_update(&s_status_bar,
+                                  state->ble_connected,
+                                  state->ble_pairing,
+                                  state->battery_pct,
+                                  state->charging);
 
-    snprintf(buf, sizeof(buf), "%s%u%%", state->charging ? "+" : "", state->battery_pct);
-    lv_label_set_text(s_lbl_bat, buf);
-    lv_obj_set_style_text_color(
-        s_lbl_bat,
-        lv_color_hex((state->battery_pct <= YBY_UI_BAT_CRIT_PCT && !state->charging)
-                         ? YBY_HEX_CRITICAL
-                         : YBY_HEX_FG),
-        0);
+    yby_ui_comp_clock_update(&s_clock, state->hour, state->minute);
 
-    if (state->ble_pairing) {
-        lv_label_set_text(s_lbl_ble, "BLE:PAIR");
-        lv_obj_set_style_text_color(s_lbl_ble, lv_color_hex(YBY_HEX_FG), 0);
-    } else if (state->ble_connected) {
-        lv_label_set_text(s_lbl_ble, "BLE:LINK");
-        lv_obj_set_style_text_color(s_lbl_ble, lv_color_hex(YBY_HEX_FG), 0);
+    const char *fsm = state->system_status[0] ? state->system_status : "AWAKE";
+    bool is_offline_fsm = (strcmp(fsm, "OFFLINE") == 0);
+    if (state->offline_count > 0U || is_offline_fsm) {
+        char banner_buf[40];
+        if (state->offline_count > 0U) {
+            snprintf(banner_buf, sizeof(banner_buf), "%s // Q:%u",
+                     is_offline_fsm ? "OFFLINE" : fsm,
+                     (unsigned)state->offline_count);
+        } else {
+            snprintf(banner_buf, sizeof(banner_buf), "OFFLINE // SEM LINK");
+        }
+        lv_obj_set_hidden(s_lbl_fsm, true);
+        yby_ui_comp_offline_banner_set(&s_offline_banner, true, banner_buf);
     } else {
-        lv_label_set_text(s_lbl_ble, "BLE:OFF");
-        lv_obj_set_style_text_color(s_lbl_ble, lv_color_hex(YBY_HEX_MUTED), 0);
+        yby_ui_comp_offline_banner_set(&s_offline_banner, false, NULL);
+        lv_label_set_text(s_lbl_fsm, fsm);
+        lv_obj_set_hidden(s_lbl_fsm, false);
     }
 
-    if (state->offline_count > 0) {
-        snprintf(buf, sizeof(buf), "%s | Q:%u", state->system_status, (unsigned)state->offline_count);
-        lv_label_set_text(s_lbl_fsm, buf);
-    } else {
-        lv_label_set_text(s_lbl_fsm, state->system_status);
-    }
-
-    if (state->silent_mode) {
-        lv_label_set_text(s_lbl_silent, "SILENCIO");
-        yby_ui_apply_button_variant(s_btn_silent, s_lbl_silent, YBY_BTN_ACTIVE);
-    } else {
-        lv_label_set_text(s_lbl_silent, "SILENCIAR");
-        yby_ui_apply_button_variant(s_btn_silent, s_lbl_silent, YBY_BTN_SECONDARY);
+    if (s_home_actions.btn_primary != NULL && s_home_actions.lbl_primary != NULL) {
+        if (state->silent_mode) {
+            lv_label_set_text(s_home_actions.lbl_primary, "SILENCIO");
+            yby_ui_apply_button_variant(s_home_actions.btn_primary,
+                                        s_home_actions.lbl_primary,
+                                        YBY_BTN_ACTIVE);
+        } else {
+            lv_label_set_text(s_home_actions.lbl_primary, "SILENCIAR");
+            yby_ui_apply_button_variant(s_home_actions.btn_primary,
+                                        s_home_actions.lbl_primary,
+                                        YBY_BTN_SECONDARY);
+        }
     }
 }
 
-/* Screen 1: Boot Screen */
+/* Screen 1: Boot Screen (Component 8: YBY Boot Screen) */
 void yby_ui_render_boot(const yby_ui_boot_state_t *boot)
 {
     lv_obj_t *ov = yby_ui_begin_overlay(YBY_UI_SCREEN_BOOT);
@@ -173,32 +182,32 @@ void yby_ui_render_boot(const yby_ui_boot_state_t *boot)
     }
 
     lv_obj_t *hdr = yby_ui_create_mono_label(ov, "YBY WATCH CORE", YBY_HEX_MUTED);
-    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 12);
+    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, YBY_UI_HEADER_Y);
 
     lv_obj_t *logo = yby_ui_dotmatrix_create(ov, &s_boot_logo_dm, "YBY",
                                              6, 2, 10, YBY_HEX_FG, true);
     lv_obj_set_size(logo, 200, 62);
-    lv_obj_align(logo, LV_ALIGN_TOP_MID, 0, 34);
+    lv_obj_align(logo, LV_ALIGN_TOP_MID, 0, 30);
 
     lv_obj_t *ver = yby_ui_create_mono_label(ov, boot->fw_version[0] ? boot->fw_version : "V0.1.0",
                                              YBY_HEX_MUTED);
-    lv_obj_align(ver, LV_ALIGN_TOP_MID, 0, 104);
+    lv_obj_align(ver, LV_ALIGN_TOP_MID, 0, 98);
 
-    yby_ui_create_divider(ov, 122);
+    yby_ui_create_divider(ov, 118);
 
     lv_obj_t *sum = yby_ui_create_body_label(ov, boot->summary[0] ? boot->summary : "INIT...",
                                              false, YBY_HEX_FG);
-    lv_obj_set_width(sum, 216);
+    lv_obj_set_width(sum, YBY_UI_CONTENT_W);
     lv_label_set_long_mode(sum, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(sum, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(sum, LV_ALIGN_TOP_MID, 0, 134);
+    lv_obj_align(sum, LV_ALIGN_TOP_MID, 0, 130);
 
     yby_ui_create_divider(ov, 198);
 
     const char *st_text = boot->status[0] ? boot->status : "READY";
     uint32_t st_color = boot->is_error ? YBY_HEX_CRITICAL : YBY_HEX_FG;
     lv_obj_t *st = yby_ui_create_mono_label(ov, st_text, st_color);
-    lv_obj_align(st, LV_ALIGN_BOTTOM_MID, 0, -16);
+    lv_obj_align(st, LV_ALIGN_BOTTOM_MID, 0, -14);
 }
 
 /* Screen 3: Status Screen */
@@ -209,23 +218,24 @@ void yby_ui_render_status(const char *summary_text)
         return;
     }
 
-    lv_obj_t *hdr = yby_ui_create_mono_label(ov, "STATUS // SISTEMA", YBY_HEX_MUTED);
-    lv_obj_align(hdr, LV_ALIGN_TOP_LEFT, 10, 10);
-
-    yby_ui_create_divider(ov, 26);
+    yby_ui_comp_header_create(ov, "STATUS // SISTEMA", YBY_HEX_MUTED, false);
 
     lv_obj_t *body = yby_ui_create_body_label(ov, summary_text ? summary_text : "-", false, YBY_HEX_FG);
-    lv_obj_set_width(body, 220);
+    lv_obj_set_width(body, YBY_UI_CONTENT_W);
     lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
-    lv_obj_align(body, LV_ALIGN_TOP_LEFT, 10, 34);
+    lv_obj_set_style_text_line_space(body, 3, 0);
+    lv_obj_align(body, LV_ALIGN_TOP_LEFT, YBY_UI_PAD_X, 34);
 
-    yby_ui_create_divider(ov, 174);
-
-    lv_obj_t *btn_diag = yby_ui_create_button(ov, "DIAG", 106, 48, YBY_BTN_SECONDARY,
-                                              on_open_diag_clicked, NULL, NULL);
-    lv_obj_align(btn_diag, LV_ALIGN_BOTTOM_LEFT, 8, -10);
-
-    lv_obj_t *btn_back = yby_ui_create_button(ov, "VOLTAR", 106, 48, YBY_BTN_PRIMARY,
-                                              on_return_home_clicked, NULL, NULL);
-    lv_obj_align(btn_back, LV_ALIGN_BOTTOM_RIGHT, -8, -10);
+    yby_ui_comp_action_row_pair(ov,
+                                YBY_UI_DIVIDER_BOTTOM_Y,
+                                YBY_UI_ACTION_H,
+                                YBY_UI_ACTION_BOTTOM_Y,
+                                YBY_UI_ACTION_PAIR_W,
+                                "DIAG",
+                                YBY_BTN_SECONDARY,
+                                on_open_diag_clicked,
+                                "VOLTAR",
+                                YBY_BTN_PRIMARY,
+                                on_return_home_clicked,
+                                NULL);
 }
