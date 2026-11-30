@@ -76,7 +76,7 @@ void yby_ui_hud_build(lv_obj_t *parent)
 {
     lv_obj_set_style_bg_color(parent, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(parent, LV_OPA_COVER, 0);
-    lv_obj_clear_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(parent, false);
 
     /* Top status bar: BLE left, Battery right */
     s_lbl_ble = lv_label_create(parent);
@@ -137,7 +137,7 @@ void yby_ui_hud_build(lv_obj_t *parent)
     lv_obj_set_style_bg_color(s_info_overlay, lv_color_hex(0x000000), 0);
     lv_obj_set_style_border_width(s_info_overlay, 0, 0);
     lv_obj_set_style_pad_all(s_info_overlay, 12, 0);
-    lv_obj_clear_flag(s_info_overlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(s_info_overlay, false);
 
     s_info_title = lv_label_create(s_info_overlay);
     lv_obj_set_style_text_color(s_info_title, lv_color_hex(0x00E5FF), 0);
@@ -162,7 +162,7 @@ void yby_ui_hud_build(lv_obj_t *parent)
     lv_obj_set_style_text_color(lbl_ok, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(lbl_ok, &lv_font_montserrat_20, 0);
     lv_obj_center(lbl_ok);
-    lv_obj_add_flag(s_info_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_info_overlay, true);
 
     /* Confirmation overlay (1 question + explicit approve/reject >= 48px) */
     s_confirm_overlay = lv_obj_create(parent);
@@ -171,7 +171,7 @@ void yby_ui_hud_build(lv_obj_t *parent)
     lv_obj_set_style_bg_color(s_confirm_overlay, lv_color_hex(0x000000), 0);
     lv_obj_set_style_border_width(s_confirm_overlay, 0, 0);
     lv_obj_set_style_pad_all(s_confirm_overlay, 10, 0);
-    lv_obj_clear_flag(s_confirm_overlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(s_confirm_overlay, false);
 
     lv_obj_t *c_hdr = lv_label_create(s_confirm_overlay);
     lv_label_set_text(c_hdr, "CONFIRMAR ACAO?");
@@ -210,12 +210,12 @@ void yby_ui_hud_build(lv_obj_t *parent)
     lv_obj_set_style_text_font(lbl_yes, &lv_font_montserrat_16, 0);
     lv_obj_center(lbl_yes);
 
-    lv_obj_add_flag(s_confirm_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_confirm_overlay, true);
 }
 
 void yby_ui_hud_apply_state(const yby_ui_hud_state_t *state)
 {
-    char buf[32];
+    char buf[48];
 
     snprintf(buf, sizeof(buf), "%02u:%02u", state->hour % 24U, state->minute % 60U);
     lv_label_set_text(s_lbl_time, buf);
@@ -248,22 +248,22 @@ void yby_ui_hud_apply_state(const yby_ui_hud_state_t *state)
 void yby_ui_hud_show_overlay_info(const char *title, const char *body, bool is_status)
 {
     (void)is_status;
-    lv_obj_add_flag(s_confirm_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_confirm_overlay, true);
     lv_label_set_text(s_info_title, title);
     lv_label_set_text(s_info_body, body);
-    lv_obj_clear_flag(s_info_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_info_overlay, false);
 }
 
 void yby_ui_hud_show_overlay_confirm(uint32_t request_id, const char *question)
 {
     s_pending_confirm_id = request_id;
-    lv_obj_add_flag(s_info_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_info_overlay, true);
     lv_label_set_text(s_confirm_question, question);
-    lv_obj_clear_flag(s_confirm_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_confirm_overlay, false);
 }
 
 void yby_ui_hud_hide_overlays(void)
 {
-    lv_obj_add_flag(s_info_overlay, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_confirm_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_info_overlay, true);
+    lv_obj_set_hidden(s_confirm_overlay, true);
 }
