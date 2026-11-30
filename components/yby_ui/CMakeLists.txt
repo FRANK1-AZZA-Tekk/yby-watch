@@ -4,6 +4,7 @@ idf_component_register(
         "src/yby_ui_theme.c"
         "src/yby_ui_dotmatrix.c"
         "src/yby_ui_hud.c"
+        "src/yby_ui_screens.c"
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS
