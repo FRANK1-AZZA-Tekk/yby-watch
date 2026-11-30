@@ -2,7 +2,7 @@
 
 Os limiares iniciais em `main/yby_config.h` são **pontos de partida conservadores** baseados em `1g = 1000 mg` a `20 Hz` (`YBY_SENSE_SAMPLE_PERIOD_MS = 50`). Eles **devem ser calibrados no hardware físico** no pulso real antes de evoluir para a fase P1.
 
-> **Regra Crítica:** nenhum gesto pode ativar o microfone PDM. Todos os eventos emitidos por `yby_sense` passam exclusivamente pela fila da FSM em `yby_shell`.
+> **Regra Crítica:** nenhum gesto pode ativar o microfone PDM. Todos os eventos emitidos por `yby_sense` passam exclusivamente pela fila da FSM em `yby_shell`, registrando no log serial o evento estruturado `[YBY_EVENT] type=gesture name=<gesto>` e o contador `[YBY_METRIC] name=gestures_total value=<N>` (`wrist_raise`, `wrist_twist`, `double_tap`, `inactivity`, `sleep_detected`).
 
 ---
 
