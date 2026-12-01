@@ -19,18 +19,25 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - **Suítes de Teste Unity por Componente (`components/<comp>/test/`):**
   - Testes ESP-IDF padrão para `yby_hal`, `yby_power`, `yby_sense`, `yby_ui`, `yby_shell`, `yby_offline` e `yby_telemetry`, cobrindo fluxo nominal, falhas, degradação/Safe Mode, políticas de rádio/segurança e recuperação, todos validados em compilação `-Wall -Werror` no CI.
 - **Hardening de Segurança BLE (P1–P10 em `yby_ble` + `sdkconfig.defaults`):**
-  - LE Secure Connections obrigatório (`sm_sc=1`, `sm_sc_only=1`, `sm_mitm=1`, legado desabilitado).
-  - Bonding persistente em NVS (`ble_store_config_init`) e Privacidade com endereço aleatório resolúvel (RPA, rotação de 900 s).
-  - Pareamento bloqueado por padrão e aberto apenas por ação física intencional (2 cliques curtos no botão PWR -> janela de `60 s` com PIN de 6 dígitos na tela e timeout automático), desconexão de links não autenticados em `10 s` e rate-limit de escrita GATT.
-  - Todas as 6 características GATT protegidas por criptografia (`BLE_GATT_CHR_F_READ_ENC` / `BLE_GATT_CHR_F_WRITE_ENC` + verificação de link criptografado em runtime), confirmação MCP estrita com proteção contra replay e serialização JSON segura.
+  - LE Secure Connections obrigatório (`sm_sc=1`, `sm_sc_only=1`, `sm_mitm=1`, legado desabilitado, chave `>= 128 bits`).
+  - Bonding persistente em NVS (`ble_store_config_init`) e Privacidade com endereço aleatório resolúvel (RPA estrito, rotação de 900 s, bloqueio de advertising se RPA indisponível e ocultação do nome no ADV quando já pareado).
+  - Pareamento bloqueado por padrão e aberto apenas por ação física intencional (2 cliques curtos no botão PWR -> janela de `60 s` com PIN efêmero de 6 dígitos apenas na tela, `REDACTED` nos logs, bloqueio automático após 3 falhas e timeout automático), além de desconexão de links não autenticados em `10 s` e timeout de ociosidade configurável.
+  - Todas as 6 características GATT protegidas por criptografia e autenticação (`BLE_GATT_CHR_F_*_ENC` + `BLE_GATT_CHR_F_*_AUTHEN` + verificação `is_conn_secure()` em runtime), confirmação MCP estrita com trava de concorrência (`is_confirm_busy`), auto-rejeição em timeout/desconexão sem fila offline para `APPROVED`, parser estrito de data/hora ISO e serialização JSON segura (`yby_ble_json_escape`).
 - **Hardening de Energia Pré-Flash (P1–P9 em `yby_hal`, `yby_power`, `yby_sense`, `yby_shell`, `yby_ble`):**
-  - Suspensão real de `ST7789V3` (`DISPOFF` + `SLPIN`), pausa de polling de touch `FT6336U` e suspensão do loop LVGL em `BODY`/`SLEEP`, evitando gasto ocioso com tela apagada.
-  - IMU `BMA423` com redução adaptativa de cadência (`50 ms` ativo -> `200 ms` tela apagada), configuração de interrupção de movimento para wake em Light Sleep (`GPIO14` + `PWR`), e `yby_power` com histerese de bateria baixa (`<= 15%` / `>= 18%`) sem spam de alertas.
-  - BLE com advertising adaptativo (`fast` durante pareamento/atividade, `slow` em `BODY`, pausado em `SLEEP`) e parâmetros de conexão orientados a baixo consumo.
-  - Telemetria `uWh` acumulada e auditoria de consumo documentada em `docs/power-budget.md`.
-- **Hardening de QA, CI/CD e Release (P1–P8):**
-  - Runner de testes unitários C puros no host (`test/host/test_host_pure.c`) compilado e executado no CI com `-Wall -Werror -Wextra -fsanitize=address,undefined`.
-  - Parser `parse_boot_diag.py` endurecido (exige `[BOOT_INFO]` completo, `[PSRAM_DIAG] status=OK`, rejeita `SAFE_MODE` por padrão com `--allow-safe-mode` opcional e alerta `reset_reason` crítico).
+  - Suspensão real de `ST7789V3` (`DISPOFF` + `SLPIN`), pausa de polling de touch `FT6336U` (`lv_indev_enable(..., false)`) em `BODY`/`SLEEP`, evitando gasto ocioso com tela apagada.
+  - IMU `BMA423` com redução de cadência em baixa energia (`50 ms` ativo -> `100 ms` em `SLEEP`), configuração de interrupção de movimento para wake EXT1 em Light Sleep (`GPIO14` + `PWR`), e `yby_power` com ISR de PMU em IRAM (`pmu_irq_isr_notify`) + histerese de bateria baixa (`<= 15%` dispara / `>= 20%` rearma) sem spam de alertas.
+  - BLE com advertising moderado (`250–300 ms`), parada explícita em pré-sleep (`yby_ble_stop_for_sleep`) e retomada automática após Light Sleep; Deep Sleep protegido contra execução em PMU Safe Mode e com isolamento de pinos em `yby_hal_isolate_pins_for_deep_sleep`.
+  - Telemetria `uWh` acumulada com resto inteiro (`yby_power_accumulate_uwh`) e guia de medição real documentado em `docs/power-budget.md`.
+- **Otimização Conservadora de IRAM/DIRAM — Camada 1 (`sdkconfig.defaults` + CI P0.4):**
+  - Aplicadas estritamente as 8 flags conservadoras em `sdkconfig.defaults`: `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`, `CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y`, `CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y`, `CONFIG_BT_NIMBLE_ROLE_CENTRAL=n`, `CONFIG_BT_NIMBLE_ROLE_OBSERVER=n`, `CONFIG_BT_CTRL_BLE_SCAN_DUPL=n`, `CONFIG_SPI_SLAVE_ISR_IN_IRAM=n` e `CONFIG_ESP_EVENT_POST_FROM_IRAM_ISR=n`.
+  - Camada 2 mantida **desativada**: SPI Master ISR (`CONFIG_SPI_MASTER_ISR_IN_IRAM=y`), heap/tlsf, PMU ISR, vetores Xtensa, driver SPI Flash, cache, PSRAM, controlador BLE crítico, PHY, wake/sleep/clock e WDT/panic permanecem em IRAM.
+  - Ganhos medidos (`esp32s3`, ESP-IDF `v5.4.1`, `build/yby-watch.map`): `.iram0.text` reduzido de `108.359 B` para `89.387 B` (`-18.972 B`), IRAM efetiva total de `109.386 B` para `90.414 B`, `DIRAM .text` de `93.003 B` para `74.031 B`, `DIRAM total` de `57,09%` para `51,39%`, `libfreertos.a` em IRAM de `17.935 B` para `5.914 B`, e `yby-watch.bin` reduzido em `103.168 B` (`1.119.936 B` -> `1.016.768 B`, `75%` livre na partição `factory`).
+- **Hardening de QA, CI/CD e Release (P1–P8 + P0.4):**
+  - 8 suítes Unity (7 componentes + 1 hardware) compiladas com `-Wall -Werror` no CI (`check_unity_compile.py`).
+  - Runner de testes unitários C puros no host (`test/host/test_host_pure.c`, 93 asserções) compilado e executado no CI com `-Wall -Werror -Wextra -fsanitize=address,undefined`.
+  - Parser `parse_boot_diag.py` endurecido (exige `[BOOT_INFO]` completo, `[PSRAM_DIAG] status=OK`, rejeita `SAFE_MODE` por padrão com `--allow-safe-mode` opcional e alerta `reset_reason` crítico) com 16 testes Python (`unittest`).
+  - Gate estático `check_policy_gates.py` validando isolamento HAL, política MVP, paleta 6 cores, 8 suítes Unity, travamento das 8 flags da Camada 1 e bloqueio de regressão para Camada 2.
+  - Gate de memória no CI (`.github/workflows/build.yml`) com três tetos (`.iram0.text <= 90000 B`, `IRAM efetiva total <= 91384 B`, `DIRAM .text <= 75000 B`), staging `release-bundle/` movido para fora de `build/` (evitando erro de permissão Docker/root) e métricas de memória registradas em `build-manifest.json`.
   - Gate automatizado `check_release_consistency.py` garantindo sincronismo entre `YBY_FW_VERSION`, `PROJECT_VER`, `CHANGELOG.md` e `docs/release-notes.md`, e bloqueando tags finais `watch-vX.Y.Z` sem evidência física.
   - Artifact CI alinhado a `flash_args` com `SHA256SUMS.txt` + `build-manifest.json` e artifact separado de debug (`yby-watch.elf`, `yby-watch.map`, `sdkconfig`).
 - **Safe Mode / Degradação Graciosa (`yby_safe_mode`):**
@@ -40,7 +47,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
   - Componente leve sem acesso a GPIO/HAL emitindo `[YBY_METRIC]`, `[YBY_EVENT]` e `[YBY_ERROR]` para as 9 métricas centrais (`battery_pct`/`battery_mv`, `state`, `ble_connected`/`ble_bonded`, eventos de gestos + `gestures_total`, `offline_queue_count`/`offline_queue_dropped`, erros por componente, `boot_time_ms`, `session_time_ms`, `screen_active_ms`).
 - **Diagnóstico de Boot Enriquecido (`main/yby_boot.c` + `parse_boot_diag.py`):**
   - Linha `[BOOT_INFO]` com versão do firmware, motivo de reset legível (`reset_reason`), contador persistente de resets em NVS (`reset_count`), política de rádios e `boot_mode=NORMAL|SAFE_MODE`.
-  - Parser Python atualizado para validar `[BOOT_INFO]`, `[PSRAM_DIAG]` e os 10 periféricos `[BOOT_DIAG]`, com 7 testes unitários automatizados.
+  - Parser Python atualizado para validar `[BOOT_INFO]`, `[PSRAM_DIAG]` e os 10 periféricos `[BOOT_DIAG]`, coberto pela suíte de 16 testes unitários Python (`test/scripts/`).
 - **Arquitetura Modular ESP-IDF v5.4.1 + FreeRTOS + LVGL 9 (`esp32s3`):**
   - `components/yby_hal`: abstração isolada de hardware para LilyGO T-Watch S3 Plus LoRa SX1262 (AXP2101, ST7789V3, FT6336U, BMA423, PCF8563, DRV2605L, MAX98357A em standby).
   - `components/yby_power`: gestão de modos (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`), leitura de bateria via AXP2101 e preparo de Light/Deep Sleep.

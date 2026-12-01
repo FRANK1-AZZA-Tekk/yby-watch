@@ -44,6 +44,21 @@ REQUIRED_SDKCONFIG_LINES = (
     "CONFIG_BT_NIMBLE_SM_LEGACY=n",
     "CONFIG_ESP_TASK_WDT_EN=y",
     "CONFIG_ESP_TASK_WDT_TIMEOUT_S=5",
+    # P0.4 Layer 1 IRAM/DIRAM optimization (strictly approved 8 flags)
+    "CONFIG_COMPILER_OPTIMIZATION_SIZE=y",
+    "CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y",
+    "CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y",
+    "CONFIG_BT_NIMBLE_ROLE_CENTRAL=n",
+    "CONFIG_BT_NIMBLE_ROLE_OBSERVER=n",
+    "CONFIG_BT_CTRL_BLE_SCAN_DUPL=n",
+    "CONFIG_SPI_SLAVE_ISR_IN_IRAM=n",
+    "CONFIG_ESP_EVENT_POST_FROM_IRAM_ISR=n",
+)
+
+FORBIDDEN_SDKCONFIG_LINES = (
+    # Layer 2 forbidden until explicitly approved (must keep SPI Master ISR and heap/tlsf in IRAM)
+    "CONFIG_SPI_MASTER_ISR_IN_IRAM=n",
+    "CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y",
 )
 
 GPIO_CALL_RE = re.compile(r"\b(?:rtc_)?gpio_[a-z0-9_]+\s*\(")
@@ -104,6 +119,9 @@ def check_sdkconfig_defaults(repo_root: Path) -> list[str]:
     for req in REQUIRED_SDKCONFIG_LINES:
         if req not in lines:
             errors.append(f"Missing required sdkconfig.defaults policy setting: {req}")
+    for forb in FORBIDDEN_SDKCONFIG_LINES:
+        if forb in lines:
+            errors.append(f"Forbidden Layer-2 sdkconfig.defaults setting present: {forb}")
     return errors
 
 
