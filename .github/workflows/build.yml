@@ -107,7 +107,7 @@ jobs:
           path: .
           command: idf.py build && python3 test/scripts/check_unity_compile.py && idf.py size
 
-      - name: Verify binaries, partition size budget, and zero Wi-Fi symbols
+      - name: Verify binaries, memory budgets (Flash/IRAM/DIRAM), and zero Wi-Fi symbols
         run: |
           test -f build/yby-watch.bin
           test -f build/bootloader/bootloader.bin
@@ -130,11 +130,52 @@ jobs:
             echo "ERROR: yby-watch.bin exceeds factory partition size!"
             exit 1
           fi
-          echo "OK: Binaries verified, zero Wi-Fi symbols, and factory partition budget respected"
+
+          # Enforce ESP32-S3 effective IRAM and DIRAM budgets from linker map
+          python3 - <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          text = Path("build/yby-watch.map").read_text(encoding="utf-8", errors="ignore")
+          def sec_size(name: str) -> int:
+              m = re.search(rf"^{re.escape(name)}\s+0x[0-9a-f]+\s+(0x[0-9a-f]+)", text, re.M)
+              if not m:
+                  raise SystemExit(f"ERROR: section {name} not found in build/yby-watch.map")
+              return int(m.group(1), 16)
+
+          iram_vec = sec_size(".iram0.vectors")
+          iram_txt = sec_size(".iram0.text")
+          dram_data = sec_size(".dram0.data")
+          dram_bss = sec_size(".dram0.bss")
+
+          iram_total = iram_vec + iram_txt
+          diram_text = max(0, iram_total - 16384)
+          diram_total = diram_text + dram_data + dram_bss
+
+          print(f".iram0.text:                             {iram_txt} B (limit <= 90000 B)")
+          print(f"IRAM effective total (.vectors + .text): {iram_total} B (limit <= 91384 B)")
+          print(f"DIRAM .text spillover:                   {diram_text} B (limit <= 75000 B)")
+          print(f"DIRAM total (.text + .data + .bss):      {diram_total} B / 341760 B")
+
+          errors = []
+          if iram_txt > 90000:
+              errors.append(f".iram0.text {iram_txt} B exceeds 90000 B ceiling")
+          if iram_total > 91384:
+              errors.append(f"Effective IRAM {iram_total} B exceeds 91384 B ceiling (16384 + 75000)")
+          if diram_text > 75000:
+              errors.append(f"DIRAM .text {diram_text} B exceeds 75000 B ceiling")
+          if errors:
+              for e in errors:
+                  print(f"ERROR: {e}", file=sys.stderr)
+              raise SystemExit(1)
+          print("OK: Effective IRAM and DIRAM budgets respected")
+          PY
+          echo "OK: Binaries verified, zero Wi-Fi symbols, and Flash/IRAM/DIRAM budgets respected"
 
       - name: Stage release bundle with flash_args layout, manifest and SHA256SUMS
         run: |
-          BUNDLE="build/release-bundle"
+          # Stage outside build/ because esp-idf-ci-action creates build/ as root inside Docker
+          BUNDLE="release-bundle"
           rm -rf "${BUNDLE}"
           mkdir -p "${BUNDLE}/bootloader" "${BUNDLE}/partition_table"
           cp build/yby-watch.bin "${BUNDLE}/yby-watch.bin"
@@ -150,6 +191,15 @@ jobs:
           m = re.search(r'#define\s+YBY_FW_VERSION\s+"([^"]+)"', cfg)
           fw_ver = m.group(1) if m else "unknown"
 
+          map_text = Path("build/yby-watch.map").read_text(encoding="utf-8", errors="ignore")
+          def sec_size(name: str) -> int:
+              mm = re.search(rf"^{re.escape(name)}\s+0x[0-9a-f]+\s+(0x[0-9a-f]+)", map_text, re.M)
+              return int(mm.group(1), 16) if mm else 0
+
+          iram_total = sec_size(".iram0.vectors") + sec_size(".iram0.text")
+          diram_text = max(0, iram_total - 16384)
+          diram_total = diram_text + sec_size(".dram0.data") + sec_size(".dram0.bss")
+
           manifest = {
               "fw_version": fw_ver,
               "idf_version": "v5.4.1",
@@ -158,13 +208,18 @@ jobs:
               "git_ref": os.environ.get("GITHUB_REF", "local"),
               "built_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
               "factory_partition_bytes": 0x3D0000,
+              "memory": {
+                  "iram_effective_total_bytes": iram_total,
+                  "diram_text_bytes": diram_text,
+                  "diram_total_bytes": diram_total,
+              },
               "files": {
                   "yby-watch.bin": Path("build/yby-watch.bin").stat().st_size,
                   "bootloader/bootloader.bin": Path("build/bootloader/bootloader.bin").stat().st_size,
                   "partition_table/partition-table.bin": Path("build/partition_table/partition-table.bin").stat().st_size,
               },
           }
-          Path("build/release-bundle/build-manifest.json").write_text(
+          Path("release-bundle/build-manifest.json").write_text(
               json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
           )
           PY
@@ -184,7 +239,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: yby-watch-esp32s3-${{ github.sha }}
-          path: build/release-bundle/
+          path: release-bundle/
           retention-days: 14
 
       - name: Upload debug symbols bundle (.elf, .map, sdkconfig)

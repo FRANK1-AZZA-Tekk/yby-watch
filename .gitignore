@@ -1,5 +1,6 @@
 # ESP-IDF build artifacts
 build/
+release-bundle/
 sdkconfig
 sdkconfig.old
 sdkconfig.ci
