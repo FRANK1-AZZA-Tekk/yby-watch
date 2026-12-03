@@ -1,5 +1,18 @@
 # YBY Watch — Core Firmware v0.1
 
+
+## Ecossistema YBY (canônicos)
+
+| Repo | Papel |
+|---|---|
+| [YBY](https://github.com/FRANK1-AZZA-Tekk/YBY) | Produto / ADRs |
+| [yby-core](https://github.com/FRANK1-AZZA-Tekk/yby-core) | Compose + orch/HITL |
+| [yby-seed](https://github.com/FRANK1-AZZA-Tekk/yby-seed) | CLI / safety / vault |
+| **yby-watch** (este) | Firmware |
+| [yby-seed-local](https://github.com/FRANK1-AZZA-Tekk/yby-seed-local) | Benchmarks |
+
+Linhagem experimental: [docs/historical/frank-zer0-lessons.md](docs/historical/frank-zer0-lessons.md).
+
 Firmware ESP-IDF modular, seguro, eficiente e testável para o **LilyGO T-Watch S3 Plus LoRa (variante SX1262)**.
 
 Este repositório contém exclusivamente o firmware do relógio. O cérebro do ecossistema YBY (memória, agentes, LLM, roteador de IA e ferramentas MCP) permanece em repositório separado (`yby-core`).
