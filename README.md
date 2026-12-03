@@ -18,6 +18,10 @@ YBY documenta o produto; o resto é arquivo.
 | Histórico | docs/historical/ do dono |
 | Decisões runtime D1–D15 | yby-seed/DECISIONS.md |
 
+Índices de ADRs (números iguais ≠ mesmo doc):
+[produto](https://github.com/FRANK1-AZZA-Tekk/YBY/blob/main/docs/adr/README.md) ·
+[stack](https://github.com/FRANK1-AZZA-Tekk/yby-core/blob/main/docs/adr/README.md).
+
 Firmware ESP-IDF modular, seguro, eficiente e testável para o **LilyGO T-Watch S3 Plus LoRa (variante SX1262)**.
 
 Este repositório contém exclusivamente o firmware do relógio. O cérebro do ecossistema YBY (memória, agentes, LLM, roteador de IA e ferramentas MCP) permanece em repositório separado (`yby-core`).
