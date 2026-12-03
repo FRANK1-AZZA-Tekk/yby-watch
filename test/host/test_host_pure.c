@@ -290,6 +290,19 @@ static void test_shell_gesture_idle_guards(void)
     CHECK(!yby_shell_idle_guards_clear(&in));
 }
 
+static void test_shell_light_sleep_backoff(void)
+{
+    /* C5: 0 fails → 0; depois 1s, 2s, 4s, 8s, 16s, teto 30s. */
+    CHECK(yby_shell_light_sleep_retry_delay_ms(0) == 0U);
+    CHECK(yby_shell_light_sleep_retry_delay_ms(1) == 1000U);
+    CHECK(yby_shell_light_sleep_retry_delay_ms(2) == 2000U);
+    CHECK(yby_shell_light_sleep_retry_delay_ms(3) == 4000U);
+    CHECK(yby_shell_light_sleep_retry_delay_ms(4) == 8000U);
+    CHECK(yby_shell_light_sleep_retry_delay_ms(5) == 16000U);
+    CHECK(yby_shell_light_sleep_retry_delay_ms(6) == 16000U);
+    CHECK(yby_shell_light_sleep_retry_delay_ms(100) == 16000U);
+}
+
 int main(void)
 {
     test_ble_json_escape();
@@ -299,6 +312,7 @@ int main(void)
     test_sense_pure();
     test_shell_fsm_idle();
     test_shell_gesture_idle_guards();
+    test_shell_light_sleep_backoff();
 
     if (s_tests_failed != 0) {
         fprintf(stderr, "HOST PURE C TESTS FAILED: %d/%d assertions failed\n",

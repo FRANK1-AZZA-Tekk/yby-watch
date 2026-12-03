@@ -13,6 +13,22 @@ bool yby_shell_idle_guards_clear(const yby_shell_idle_input_t *in)
            !in->safe_mode_screen;
 }
 
+uint32_t yby_shell_light_sleep_retry_delay_ms(uint32_t consecutive_fails)
+{
+    if (consecutive_fails == 0U) {
+        return 0U;
+    }
+    uint32_t shift = consecutive_fails - 1U;
+    if (shift > 4U) {
+        shift = 4U;
+    }
+    uint32_t ms = 1000U << shift;
+    if (ms > 30000U) {
+        ms = 30000U;
+    }
+    return ms;
+}
+
 yby_state_t yby_shell_eval_idle_transition(const yby_shell_idle_input_t *in)
 {
     if (in == NULL) {

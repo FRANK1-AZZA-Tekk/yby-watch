@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_sleep.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -56,6 +57,8 @@ static int64_t s_session_start_ms = 0;
 static int64_t s_pwr_last_click_ms = 0;
 static uint8_t s_pwr_click_count = 0;
 static bool s_pwr_woke_on_first_click = false;
+static uint32_t s_light_sleep_fail_count = 0;
+static int64_t s_next_light_sleep_ms = 0;
 
 static bool is_screen_active_state(yby_state_t st)
 {
@@ -978,7 +981,8 @@ static void shell_task(void *arg)
                 !s_pending_confirm_active &&
                 !yby_power_is_deep_sleep_blocked() &&
                 s_pwr_click_count == 0 &&
-                uxQueueMessagesWaiting(s_evt_queue) == 0) {
+                uxQueueMessagesWaiting(s_evt_queue) == 0 &&
+                now >= s_next_light_sleep_ms) {
                 yby_safe_mode_state_t safe_now = {0};
                 yby_safe_mode_get_state(&safe_now);
                 bool imu_wake = (!safe_now.imu_failed && yby_hal_imu_has_motion_wake_irq());
@@ -986,10 +990,27 @@ static void shell_task(void *arg)
                     yby_hal_imu_clear_irqs();
                 }
                 if (yby_power_enter_light_sleep(imu_wake, true) == ESP_OK) {
+                    s_light_sleep_fail_count = 0;
+                    s_next_light_sleep_ms = 0;
                     if (!safe_now.ble_failed) {
                         yby_ble_restart_advertising();
                     }
-                    wake_to_active_session();
+                    /* C5: só sessão full em wake EXT1/GPIO (PWR); spurious fica em SLEEP. */
+                    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+                    if (cause == ESP_SLEEP_WAKEUP_EXT1 || cause == ESP_SLEEP_WAKEUP_GPIO) {
+                        wake_to_active_session();
+                    }
+                } else {
+                    if (s_light_sleep_fail_count < 32U) {
+                        s_light_sleep_fail_count++;
+                    }
+                    uint32_t delay_ms =
+                        yby_shell_light_sleep_retry_delay_ms(s_light_sleep_fail_count);
+                    s_next_light_sleep_ms = now + (int64_t)delay_ms;
+                    ESP_LOGW(TAG,
+                             "light_sleep fail count=%lu backoff_ms=%lu",
+                             (unsigned long)s_light_sleep_fail_count,
+                             (unsigned long)delay_ms);
                 }
             }
 

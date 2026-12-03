@@ -83,6 +83,9 @@ yby_state_t yby_shell_eval_idle_transition(const yby_shell_idle_input_t *in);
 /* Mesmos guards do idle timer: Focus / MCP confirm / pairing / Safe Mode. */
 bool yby_shell_idle_guards_clear(const yby_shell_idle_input_t *in);
 
+/* C5: backoff após falha de light-sleep (1s→2s→4s→8s→16s, teto 30s). */
+uint32_t yby_shell_light_sleep_retry_delay_ms(uint32_t consecutive_fails);
+
 #ifdef __cplusplus
 }
 #endif
