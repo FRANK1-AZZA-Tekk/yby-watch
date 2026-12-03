@@ -80,6 +80,9 @@ yby_state_t yby_shell_get_state(void);
 const char *yby_shell_state_str(yby_state_t state);
 yby_state_t yby_shell_eval_idle_transition(const yby_shell_idle_input_t *in);
 
+/* Mesmos guards do idle timer: Focus / MCP confirm / pairing / Safe Mode. */
+bool yby_shell_idle_guards_clear(const yby_shell_idle_input_t *in);
+
 #ifdef __cplusplus
 }
 #endif
