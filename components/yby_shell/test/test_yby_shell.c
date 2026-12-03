@@ -239,6 +239,15 @@ TEST_CASE("yby_shell_idle_guards_clear blocks focus confirm pairing safe mode", 
     TEST_ASSERT_FALSE(yby_shell_idle_guards_clear(&in));
 }
 
+TEST_CASE("yby_shell_light_sleep_retry_delay_ms exponential backoff capped", "[yby_shell][power]")
+{
+    TEST_ASSERT_EQUAL_UINT32(0U, yby_shell_light_sleep_retry_delay_ms(0));
+    TEST_ASSERT_EQUAL_UINT32(1000U, yby_shell_light_sleep_retry_delay_ms(1));
+    TEST_ASSERT_EQUAL_UINT32(2000U, yby_shell_light_sleep_retry_delay_ms(2));
+    TEST_ASSERT_EQUAL_UINT32(16000U, yby_shell_light_sleep_retry_delay_ms(5));
+    TEST_ASSERT_EQUAL_UINT32(16000U, yby_shell_light_sleep_retry_delay_ms(99));
+}
+
 TEST_CASE("yby_diag_run_command rejects unknown command with ESP_ERR_INVALID_ARG", "[yby_shell][diag]")
 {
     char summary[96] = {0};
