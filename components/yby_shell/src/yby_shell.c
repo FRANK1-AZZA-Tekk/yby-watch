@@ -586,12 +586,33 @@ static void process_event(const yby_shell_event_t *evt)
                 }
             } else if (g == YBY_GESTURE_INACTIVITY) {
                 if (s_state != YBY_STATE_BODY && s_state != YBY_STATE_SLEEP) {
-                    cancel_pending_confirm("inactivity", true);
+                    yby_ble_sec_info_t ble_sec = {0};
+                    yby_ble_get_sec_info(&ble_sec);
+                    yby_shell_idle_input_t guards = {
+                        .focus_active = s_focus_active,
+                        .pending_confirm = s_pending_confirm_active,
+                        .pairing_open = ble_sec.pairing_open,
+                        .safe_mode_screen = (yby_ui_active_screen() == YBY_UI_SCREEN_SAFE_MODE),
+                    };
+                    /* C4: gestos de idle respeitam os mesmos guards do timer. */
+                    if (!yby_shell_idle_guards_clear(&guards)) {
+                        break;
+                    }
                     yby_ui_return_home();
                     transition_state(YBY_STATE_BODY);
                 }
             } else if (g == YBY_GESTURE_SLEEP_DETECTED) {
-                cancel_pending_confirm("sleep", true);
+                yby_ble_sec_info_t ble_sec = {0};
+                yby_ble_get_sec_info(&ble_sec);
+                yby_shell_idle_input_t guards = {
+                    .focus_active = s_focus_active,
+                    .pending_confirm = s_pending_confirm_active,
+                    .pairing_open = ble_sec.pairing_open,
+                    .safe_mode_screen = (yby_ui_active_screen() == YBY_UI_SCREEN_SAFE_MODE),
+                };
+                if (!yby_shell_idle_guards_clear(&guards)) {
+                    break;
+                }
                 yby_ui_return_home();
                 yby_offline_flush_nvs();
                 transition_state(YBY_STATE_SLEEP);

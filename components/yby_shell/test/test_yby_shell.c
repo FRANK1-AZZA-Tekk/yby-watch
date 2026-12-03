@@ -212,6 +212,33 @@ TEST_CASE("yby_shell_eval_idle_transition enforces screen/sleep timeouts and int
     TEST_ASSERT_EQUAL(YBY_STATE_SLEEP, yby_shell_eval_idle_transition(&in));
 }
 
+TEST_CASE("yby_shell_idle_guards_clear blocks focus confirm pairing safe mode", "[yby_shell][fsm]")
+{
+    yby_shell_idle_input_t in = {
+        .focus_active = false,
+        .pending_confirm = false,
+        .pairing_open = false,
+        .safe_mode_screen = false,
+    };
+    TEST_ASSERT_TRUE(yby_shell_idle_guards_clear(&in));
+    TEST_ASSERT_FALSE(yby_shell_idle_guards_clear(NULL));
+
+    in.focus_active = true;
+    TEST_ASSERT_FALSE(yby_shell_idle_guards_clear(&in));
+    in.focus_active = false;
+
+    in.pending_confirm = true;
+    TEST_ASSERT_FALSE(yby_shell_idle_guards_clear(&in));
+    in.pending_confirm = false;
+
+    in.pairing_open = true;
+    TEST_ASSERT_FALSE(yby_shell_idle_guards_clear(&in));
+    in.pairing_open = false;
+
+    in.safe_mode_screen = true;
+    TEST_ASSERT_FALSE(yby_shell_idle_guards_clear(&in));
+}
+
 TEST_CASE("yby_diag_run_command rejects unknown command with ESP_ERR_INVALID_ARG", "[yby_shell][diag]")
 {
     char summary[96] = {0};

@@ -262,6 +262,34 @@ static void test_shell_fsm_idle(void)
     CHECK(yby_shell_eval_idle_transition(&in) == YBY_STATE_SLEEP);
 }
 
+static void test_shell_gesture_idle_guards(void)
+{
+    /* C4: Focus / confirm / pairing / safe mode bloqueiam BODY/SLEEP por gesto. */
+    yby_shell_idle_input_t in = {
+        .focus_active = false,
+        .pending_confirm = false,
+        .pairing_open = false,
+        .safe_mode_screen = false,
+    };
+    CHECK(yby_shell_idle_guards_clear(&in));
+    CHECK(!yby_shell_idle_guards_clear(NULL));
+
+    in.focus_active = true;
+    CHECK(!yby_shell_idle_guards_clear(&in));
+    in.focus_active = false;
+
+    in.pending_confirm = true;
+    CHECK(!yby_shell_idle_guards_clear(&in));
+    in.pending_confirm = false;
+
+    in.pairing_open = true;
+    CHECK(!yby_shell_idle_guards_clear(&in));
+    in.pairing_open = false;
+
+    in.safe_mode_screen = true;
+    CHECK(!yby_shell_idle_guards_clear(&in));
+}
+
 int main(void)
 {
     test_ble_json_escape();
@@ -270,6 +298,7 @@ int main(void)
     test_power_pure();
     test_sense_pure();
     test_shell_fsm_idle();
+    test_shell_gesture_idle_guards();
 
     if (s_tests_failed != 0) {
         fprintf(stderr, "HOST PURE C TESTS FAILED: %d/%d assertions failed\n",
