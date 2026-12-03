@@ -1,0 +1,46 @@
+---
+description: "Nothing-inspired monochrome UI design system: strict 6-color palette, 3 typography layers, 11 flat screens, >=44px touch targets and meaningful haptics"
+globs:
+  - "components/yby_ui/**"
+  - "components/yby_shell/**"
+  - "sdkconfig.defaults"
+  - "docs/design-system.md"
+alwaysApply: false
+---
+
+# YBY UI Design — Nothing-Inspired Industrial Monochrome
+
+Referência principal: `docs/design-system.md`, `components/yby_ui/src/yby_ui_theme.h`, `components/yby_ui/src/yby_ui_dotmatrix.c`, `components/yby_ui/src/yby_ui_hud.c`, `components/yby_ui/src/yby_ui_screens.c`.
+
+## Paleta Estrita (6 Tokens Únicos)
+Permitidos **exclusivamente** os 6 códigos hex definidos em `components/yby_ui/src/yby_ui_theme.h` (validado pelo CI em `.github/workflows/build.yml`):
+- `#000000` (`YBY_HEX_BG`): preto absoluto de fundo em todas as telas e superfícies.
+- `#FFFFFF` (`YBY_HEX_FG`): branco puro para texto primário, hora dot-matrix e borda/destaque de ação principal.
+- `#8A8F98` (`YBY_HEX_MUTED`): cinza técnico para textos secundários, rótulos e metadados.
+- `#3A3F46` (`YBY_HEX_DIM`): estado inativo, borda secundária e pontos desligados do dot-matrix.
+- `#1A1D21` (`YBY_HEX_LINE`): linhas divisórias de `1 px` e fundo flat de botões secundários.
+- `#FF3B30` (`YBY_HEX_CRITICAL`): vermelho usado **apenas** para alerta crítico (bateria `<= 15%`, erro, Safe Mode, ação crítica).
+- **Proibido**: qualquer azul, ciano, verde, amarelo, roxo ou outra cor fora dos 6 tokens.
+
+## Geometria e Estética Industrial
+- **Zero** gradientes, **zero** sombras (`shadow_width = 0`), **zero** transparências pesadas e **zero** ícones decorativos ou ilustrações.
+- Bordas retas ou raio mínimo (`YBY_UI_RADIUS_PX = 2`), linhas finas (`1–2 px`) e espaçamento previsível no display `240x240`.
+- **Sem menus profundos**: no máximo 1 pergunta e 1 ação principal (com opção secundária explícita quando necessário) em cada tela.
+
+## Tipografia de Três Camadas
+1. **Display (Dot-Matrix `5x7`)**: `yby_ui_dotmatrix.c` desenhado diretamente via `LV_EVENT_DRAW_MAIN` (sem `lv_canvas` em RAM). Usar **apenas** para hora (`HH:MM`), identidade (`YBY`), contador de foco (`MM:SS`) e indicador curto de status. Manter o alfabeto dot-matrix completo para caracteres exibidos.
+2. **Body (Sans Geométrica)**: `lv_font_montserrat_16` e `lv_font_montserrat_14` para mensagens curtas, confirmações e textos de botão.
+3. **Metadata (Mono Técnico)**: `lv_font_unscii_8` (`CONFIG_LV_FONT_UNSCII_8=y`) sempre em **UPPERCASE** para barra de status, rótulos técnicos e códigos.
+
+## Telas Obrigatórias e Uso de RAM
+- Manter as **11 telas** em slot único reutilizável (`yby_ui_hud.c`, `yby_ui_screens.c`): Boot, Home, Status, Notification, Confirmation, Error, Offline, Focus, Voice Overlay (estritamente passivo no v0.1, sem microfone/ASR/LLM/TTS), Safe Mode e Diagnostic.
+- Evitar destruir e recriar a árvore LVGL a cada atualização periódica (ex.: atualizar contador do Focus ou métricas da HUD in-place).
+- Evitar deletar o próprio objeto pai síncrono dentro de callback de toque de um filho; preferir despacho seguro de ação ou limpeza assíncrona.
+
+## Acessibilidade, Legibilidade e Alvos de Toque
+- Todo elemento clicável deve ter **altura mínima de `44 px`** (`YBY_UI_TOUCH_MIN_PX = 44`), texto legível com alto contraste (`#FFFFFF` ou `#8A8F98` sobre `#000000`/`#1A1D21`) e rótulos sem truncamento ambíguo.
+- Nunca manter `Safe Mode` ou `Error` oculto silenciosamente por timeout quando a falha ainda exigir ciência do usuário, nem deixar a tela acesa indefinidamente sem controle em estados comuns.
+
+## Haptics com Significado (`components/yby_hal/src/yby_hal_haptic_drv2605.c`)
+- Toda vibração deve usar um dos 7 padrões semânticos no sequenciador hardware DRV2605 (`YBY_HAPTIC_CLICK`, `DOUBLE_CLICK`, `CRITICAL_ALERT`, `ACTION_DONE`, `ERROR`, `FOCUS`, `BOOT_IDENTITY`).
+- Respeitar estritamente o modo **Silenciar** para notificações comuns, mantendo alertas críticos (`CRITICAL_ALERT` / `ERROR`) perceptíveis.

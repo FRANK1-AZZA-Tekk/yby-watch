@@ -1,0 +1,55 @@
+---
+description: "Core architecture, layered boundaries, ESP-IDF/FreeRTOS/LVGL/logging/error rules for YBY Watch Core v0.1"
+alwaysApply: true
+---
+
+# YBY Watch Core — Arquitetura e Regras Fundamentais
+
+## Objetivo do YBY Watch
+- Implementar o **YBY Watch Core v0.1** como um nó corporal leve, determinístico, seguro e **offline-first** no **LilyGO T-Watch S3 Plus LoRa (SX1262)** (`README.md`, `main/yby_config.h`).
+- Atuar exclusivamente como interface corporal de pulso conectada via **BLE-first** ao smartphone: acordar por pulso ou botão, exibir HUD minimalista, fornecer feedback tátil, exigir confirmação explícita para ações MCP e persistir eventos offline em NVS.
+- O cérebro de IA, memória, agentes e roteamento permanece fora do relógio (`yby-core`).
+
+## Arquitetura em Camadas
+Respeitar estritamente a separação de responsabilidades e direção das dependências:
+1. **Camada de Boot e Configuração (`main/`)**: `main/yby_config.h`, `main/yby_boot.c`, `main/yby_main.c`, `partitions.csv`, `sdkconfig.defaults`.
+2. **HAL Isolada (`components/yby_hal/`)**: único ponto autorizado a tocar registradores, I2C, SPI, I2S, LEDC e `gpio_*` (`include/yby_pins.h`, `include/yby_hal.h`).
+3. **Subsistema de Energia (`components/yby_power/`)**: gestão de modos de energia, leitura AXP2101 e preparo de sleep, dependendo apenas de `yby_hal` e `yby_telemetry`.
+4. **Subsistema de Sensores/Gestos (`components/yby_sense/`)**: detecção de gestos BMA423 com debounce e thresholds configuráveis, dependendo apenas de `yby_hal` e `yby_telemetry`.
+5. **Persistência Offline (`components/yby_offline/`)**: fila circular em partição NVS dedicada `offline`, dependendo apenas de `nvs_flash` e `yby_telemetry`.
+6. **Telemetria Estruturada (`components/yby_telemetry/`)**: emissão padronizada sem dependência de HAL ou GPIO.
+7. **Interface LVGL (`components/yby_ui/`)**: tema, renderer dot-matrix, HUD e telas flat, dependendo de `yby_hal`, `lvgl` e `esp_lvgl_port`.
+8. **Orquestração e Conectividade (`components/yby_shell/`)**: FSM (`yby_shell.c`), BLE NimBLE (`yby_ble.c`), Safe Mode (`yby_safe_mode.c`) e diagnóstico seguro (`yby_diag.c`).
+
+## Componentes Permitidos vs. Proibidos no MVP
+- **Permitidos**: `yby_hal`, `yby_power`, `yby_sense`, `yby_offline`, `yby_telemetry`, `yby_ui`, `yby_shell`, NimBLE (`bt`), `nvs_flash`, `esp_pm`, `esp_lcd`, `lvgl`, `esp_lvgl_port`.
+- **Proibidos no MVP v0.1**:
+  - Não adicionar YBY VOICE ativo, wake word, ASR, LLM, TTS ou MCP avançado (`docs/roadmap.md`, `main/yby_config.h`).
+  - Não habilitar Wi-Fi (`esp_wifi_init` deve permanecer ausente em `build/yby-watch.map`).
+  - Não habilitar LoRa SX1262, GNSS ou captura contínua de microfone PDM (`YBY_POLICY_*_ENABLED == 0`).
+
+## Regras de ESP-IDF
+- Target obrigatório: `esp32s3` com **ESP-IDF v5.4.1** (`sdkconfig.defaults`, `.github/workflows/build.yml`).
+- Build deve manter zero warnings novos no código do projeto e zero referências a `esp_wifi_init`.
+- Não alterar `partitions.csv` nem `sdkconfig.defaults` (PSRAM QSPI vs OCT, NimBLE, WDT) sem validação física documentada em `docs/hardware-map.md`.
+- Não chamar `gpio_*` fora de `components/yby_hal/` (verificado por gate estático no CI).
+
+## Regras de FreeRTOS e Watchdog
+- Manter prioridades dentro da faixa configurada (`2..5`) em `main/yby_config.h` (`YBY_TASK_PRIO_*`); nunca usar prioridade máxima do sistema.
+- Proteger barramentos compartilhados (`I2C_NUM_0`, `I2C_NUM_1`) com mutex e timeout finito (`200 ms` em `yby_hal_bus.c`); nunca bloquear indefinidamente (`portMAX_DELAY`) em operações de hardware ou fila crítica.
+- Nunca travar o Task Watchdog Timer (`CONFIG_ESP_TASK_WDT_TIMEOUT_S=5`); loops de task devem ceder CPU com `vTaskDelay` ou espera com timeout e sequências hápticas devem rodar no hardware DRV2605 sem delays longos.
+- Não quebrar as transições da FSM (`BODY`, `AWAKE`, `LINKED`, `OFFLINE`, `SLEEP`) nem a fila offline persistente em NVS.
+
+## Regras de LVGL
+- Usar `lvgl_port_lock` / `lvgl_port_unlock` em toda manipulação de objetos LVGL fora das callbacks da própria task LVGL (`components/yby_ui/src/yby_ui.c`).
+- Não criar `lv_canvas` em RAM para dot-matrix nem alocar framebuffers extras além da configuração de `esp_lvgl_port` em `yby_ui.c`.
+- Preservar `task_max_sleep_ms = 50` em `lvgl_port_cfg_t` para não causar starvation do TWDT.
+
+## Regras de Logging e Telemetria
+- Logs estruturados obrigatórios: `[BOOT_INFO]`, `[PSRAM_DIAG]`, `[BOOT_DIAG]` (`main/yby_boot.c`) e `[YBY_METRIC]`, `[YBY_EVENT]`, `[YBY_ERROR]` (`components/yby_telemetry/src/yby_telemetry.c`), além de `[BLE_EVENT]` e `[YBY_TEST]`.
+- Nunca imprimir segredos, tokens, chaves de bonding NVS ou dados pessoais sensíveis em logs seriais; passkey de pareamento só deve aparecer durante a janela física ativa para confirmação do usuário.
+
+## Regras de Erro e Degradação Graciosa
+- Sempre verificar `esp_err_t` de chamadas ESP-IDF, I2C, NVS e filas; propagar erros explícitos e registrar `[YBY_ERROR]` com `component`, `code` e `detail`.
+- Nunca chamar `abort()` / `ESP_ERROR_CHECK()` em falhas recuperáveis de periféricos pós-boot; delegar avaliação a `components/yby_shell/src/yby_safe_mode.c` para degradar em `SAFE_MODE` sem travar a FSM ou o watchdog.
+- Erros em fila offline nunca devem descartar eventos silenciosamente: incrementar e persistir `dropped_count` em `yby_offline.c`.

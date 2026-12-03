@@ -1,0 +1,9 @@
+idf_component_register(
+    SRCS
+        "src/yby_telemetry.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        esp_timer
+        log
+)

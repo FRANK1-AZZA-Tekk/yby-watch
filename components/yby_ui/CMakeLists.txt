@@ -1,0 +1,19 @@
+idf_component_register(
+    SRCS
+        "src/yby_ui.c"
+        "src/yby_ui_theme.c"
+        "src/yby_ui_dotmatrix.c"
+        "src/yby_ui_components.c"
+        "src/yby_ui_hud.c"
+        "src/yby_ui_screens.c"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "src"
+    REQUIRES
+        yby_hal
+        lvgl
+        esp_lvgl_port
+        esp_timer
+        log
+)

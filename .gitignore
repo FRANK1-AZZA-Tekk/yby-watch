@@ -1,5 +1,6 @@
 # ESP-IDF build artifacts
 build/
+release-bundle/
 sdkconfig
 sdkconfig.old
 sdkconfig.ci
@@ -31,4 +32,6 @@ Thumbs.db
 *.log
 *.pcap
 *.csv
+!partitions.csv
 !docs/*.csv
+test/results/*.json

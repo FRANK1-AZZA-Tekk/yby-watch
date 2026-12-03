@@ -1,0 +1,24 @@
+idf_component_register(
+    SRCS
+        "src/yby_hal_bus.c"
+        "src/yby_hal_pmu_axp2101.c"
+        "src/yby_hal_disp_st7789.c"
+        "src/yby_hal_touch_ft6336.c"
+        "src/yby_hal_imu_bma423.c"
+        "src/yby_hal_rtc_pcf8563.c"
+        "src/yby_hal_haptic_drv2605.c"
+        "src/yby_hal_audio_max98357.c"
+        "src/yby_hal_mic_pdm.c"
+        "src/yby_hal_gnss_m10q.c"
+        "src/yby_hal_lora_sx1262.c"
+        "src/yby_hal.c"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "src"
+    REQUIRES
+        driver
+        esp_lcd
+        esp_timer
+        log
+)

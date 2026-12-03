@@ -1,0 +1,25 @@
+idf_component_register(
+    SRCS
+        "src/yby_shell.c"
+        "src/yby_shell_pure.c"
+        "src/yby_ble.c"
+        "src/yby_ble_pure.c"
+        "src/yby_diag.c"
+        "src/yby_safe_mode.c"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "src"
+    REQUIRES
+        yby_hal
+        yby_power
+        yby_sense
+        yby_ui
+        yby_offline
+        yby_telemetry
+        bt
+        nvs_flash
+        esp_system
+        esp_timer
+        log
+)

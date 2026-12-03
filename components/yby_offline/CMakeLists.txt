@@ -1,0 +1,11 @@
+idf_component_register(
+    SRCS
+        "src/yby_offline.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        yby_telemetry
+        nvs_flash
+        esp_timer
+        log
+)
