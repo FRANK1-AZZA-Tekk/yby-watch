@@ -1,17 +1,22 @@
 # YBY Watch — Core Firmware v0.1
 
 
-## Ecossistema YBY (canônicos)
+## Ecossistema YBY
 
-| Repo | Papel |
+SEED executa local; Core orquestra stack/HITL; Watch é cliente fino;
+YBY documenta o produto; o resto é arquivo.
+
+| Tipo | Fonte canônica |
 |---|---|
-| [YBY](https://github.com/FRANK1-AZZA-Tekk/YBY) | Produto / ADRs |
-| [yby-core](https://github.com/FRANK1-AZZA-Tekk/yby-core) | Compose + orch/HITL |
-| [yby-seed](https://github.com/FRANK1-AZZA-Tekk/yby-seed) | CLI / safety / vault |
-| **yby-watch** (este) | Firmware |
-| [yby-seed-local](https://github.com/FRANK1-AZZA-Tekk/yby-seed-local) | Benchmarks |
-
-Linhagem experimental: [docs/historical/frank-zer0-lessons.md](docs/historical/frank-zer0-lessons.md).
+| Visão / roadmap macro | YBY |
+| ADRs de fronteira (produto) | YBY/docs/adr/ |
+| ADRs de stack / Compose / Mem0 | yby-core/docs/adr/ |
+| Runtime / skills / voz / safety | yby-seed |
+| Orquestração / HITL / integração | yby-core |
+| Firmware | yby-watch |
+| Benchmarks | yby-seed-local |
+| Histórico | docs/historical/ do dono |
+| Decisões runtime D1–D15 | yby-seed/DECISIONS.md |
 
 Firmware ESP-IDF modular, seguro, eficiente e testável para o **LilyGO T-Watch S3 Plus LoRa (variante SX1262)**.
 
