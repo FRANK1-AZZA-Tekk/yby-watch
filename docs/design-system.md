@@ -2,6 +2,8 @@
 
 Identidade visual própria do **YBY Watch Core v0.1** para o display IPS 240×240 (`ST7789V3`, LVGL 9): monocromática, industrial, tipográfica, silenciosa, precisa e funcional — inspirada na linguagem Nothing OS sem copiar a marca.
 
+Mapa U0/U1 (docs + Excalidraw): [ui/README.md](ui/README.md). Draft de tokens web espelhado em `yby-seed/docs/ui/` (sem runtime).
+
 ---
 
 ## 1. Tokens de Cor (Paleta Estrita — 6 Tokens Únicos)
