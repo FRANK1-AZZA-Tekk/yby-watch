@@ -10,6 +10,7 @@ Firmware canônico do wearable YBY (T-Watch S3 Plus). Cliente fino: status, vibr
 | [yby-core](https://github.com/FRANK1-AZZA-Tekk/yby-core) | Compose + orch/HITL |
 | [yby-seed](https://github.com/FRANK1-AZZA-Tekk/yby-seed) | CLI / safety / vault |
 | **yby-watch** (este) | Firmware |
+| [yby-seed-local](https://github.com/FRANK1-AZZA-Tekk/yby-seed-local) | Benchmarks |
 
 Linhagem experimental: [docs/historical/frank-zer0-lessons.md](docs/historical/frank-zer0-lessons.md).
 
