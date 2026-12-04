@@ -11,6 +11,8 @@
 /*
  * YBY Watch Design System — Strict 6-color monochrome + red palette.
  * No other hex color is permitted anywhere under components/yby_ui/src/.
+ * Narrative SoT (web): yby-seed docs/ui/DESIGN.md — keep hex in sync.
+ * No glass/glow/Zero-green (#00FF66). Touch floor: YBY_UI_TOUCH_MIN_PX.
  */
 #define YBY_HEX_BG        0x000000U
 #define YBY_HEX_FG        0xFFFFFFU
