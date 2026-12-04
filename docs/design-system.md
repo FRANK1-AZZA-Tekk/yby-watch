@@ -4,6 +4,16 @@ Identidade visual própria do **YBY Watch Core v0.1** para o display IPS 240×24
 
 Mapa U0/U1 (docs + Excalidraw): [ui/README.md](ui/README.md). Draft de tokens web espelhado em `yby-seed/docs/ui/` (sem runtime).
 
+## Governança compartilhada (seed ↔ watch)
+
+- **Princípio:** Function over Form.
+- **SoT narrativa (web/agentes):** [yby-seed `docs/ui/DESIGN.md`](https://github.com/FRANK1-AZZA-Tekk/yby-seed/blob/main/docs/ui/DESIGN.md) — formato DESIGN.md; mesma paleta U0.
+- **SoT hex firmware:** este documento + `components/yby_ui/src/yby_ui_theme.h` (`YBY_HEX_*`). Hex **não** mudam sem PR coordenado seed+watch.
+- **Rejeitado como visual:** Atmospheric Glass / glassmorphism (`backdrop-filter`, blur, roxo/rosa, sombra soft, Inter obrigatório).
+- **Legado fora do produto:** Zero UI / Silicon Green `#00FF66` (vault) — **não** é token do watch nem do cockpit.
+- **Touch:** piso físico watch `YBY_UI_TOUCH_MIN_PX = 44`; Action Row tipicamente `48–52` px. Cockpit web alinha `--yby-touch-min: 48px` (meta WCAG/tap; DPI diferente).
+- **Estados de IA (voz):** `LISTENING` / `PROCESSING` / `RESPONDING` — tipografia + háptica; sem gradiente de “energia” de marca.
+
 ---
 
 ## 1. Tokens de Cor (Paleta Estrita — 6 Tokens Únicos)
